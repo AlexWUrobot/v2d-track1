@@ -79,8 +79,9 @@ def jitter(x: np.ndarray) -> float:
     return float(np.linalg.norm(np.diff(x, 2, axis=0).reshape(len(x) - 2, -1, 3), axis=-1).mean())
 
 
-def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: np.ndarray, scale: float = 0.5) -> None:
-    """Overlay the submitted body (blue) and object (red) points on the source video."""
+def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: np.ndarray, obj_rgb: np.ndarray,
+                  scale: float = 0.5) -> None:
+    """Overlay the submitted body (blue points) and object (its own vertex colours, far-to-near) on the video."""
     import cv2
     cap = cv2.VideoCapture(str(video))
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) * scale), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) * scale)
@@ -90,14 +91,91 @@ def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: 
         if not ok:
             break
         frame = cv2.resize(frame, (w, h))
-        for points, color in ((body[i], (255, 140, 40)), (obj[i], (40, 40, 255))):
-            uv = points @ K[i].T
-            uv = uv[:, :2] / uv[:, 2:3] * scale
-            for u, v in uv[(uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)].astype(int):
-                cv2.circle(frame, (int(u), int(v)), 1, color, -1)
+        for points, colors in ((body[i], np.tile([255, 140, 40], (len(body[i]), 1))), (obj[i], obj_rgb[:, ::-1])):
+            order = np.argsort(-points[:, 2])
+            uv = points[order] @ K[i].T
+            uv = (uv[:, :2] / uv[:, 2:3] * scale).astype(int)
+            for (u, v), color in zip(uv, colors[order]):
+                if 0 <= u < w and 0 <= v < h:
+                    cv2.circle(frame, (int(u), int(v)), 1, tuple(int(x) for x in color), -1)
         cv2.putText(frame, f"frame {i:06d}", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
         writer.write(frame)
     writer.release()
+
+
+def symmetry_rotations(mesh, tol: float = 0.025) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Rotations S about the box centre that map the mesh onto itself (always includes identity first).
+
+    Candidates are the 24 proper signed axis permutations in the oriented-bounding-box frame (PCA axes are
+    arbitrary for near-isotropic shapes such as a cube). One is kept when the symmetric Chamfer distance
+    between uniform surface samples and their rotated copy is below tol * box diagonal.
+    """
+    from itertools import permutations, product
+    from scipy.spatial import cKDTree
+    to_box, extents = trimesh.bounds.oriented_bounds(mesh)
+    axes, c = to_box[:3, :3], np.linalg.inv(to_box)[:3, 3]
+    P = np.asarray(trimesh.sample.sample_surface_even(mesh, 6000, seed=0)[0]) - c
+    tree, diagonal = cKDTree(P), np.linalg.norm(extents)
+    keep = []
+    for perm in permutations(range(3)):
+        for signs in product((1, -1), repeat=3):
+            Q = np.zeros((3, 3))
+            Q[range(3), perm] = signs
+            if np.linalg.det(Q) < 0:
+                continue
+            S = axes.T @ Q @ axes
+            moved = P @ S.T
+            if (tree.query(moved)[0].mean() + cKDTree(moved).query(P)[0].mean()) / 2 < tol * diagonal:
+                keep.append(S)
+    keep.sort(key=lambda S: -np.trace(S))                         # identity first
+    return c, keep
+
+
+def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: list[int]) -> tuple[np.ndarray, np.ndarray, str]:
+    """Pick the shape-preserving rotation whose vertex colours best match the video inside the object mask."""
+    import cv2
+    V = np.asarray(mesh.vertices, np.float64)
+    c, candidates = symmetry_rotations(mesh)
+    if len(candidates) == 1:
+        return R, t, "no shape symmetry; rotation unchanged"
+    colors = np.asarray(mesh.visual.vertex_colors, np.float64)[:, :3]
+    normals = np.asarray(mesh.vertex_normals, np.float64)
+    cap, images, wanted = cv2.VideoCapture(str(video)), {}, set(frames)
+    for i in range(max(frames) + 1):
+        ok, img = cap.read()
+        if not ok:
+            break
+        if i in wanted:
+            images[i] = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float64)
+    scores = []
+    for S in candidates:
+        Vs, Ns = (V - c) @ S.T + c, normals @ S.T
+        err, count = 0.0, 0
+        for i, img in images.items():
+            mask = cv2.imread(str(masks / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE)
+            X, N = Vs @ R[i].T + t[i], Ns @ R[i].T
+            visible = (N * -X).sum(1) > 0                          # faces the camera
+            uv = X @ K[i].T
+            uv = np.round(uv[:, :2] / uv[:, 2:3]).astype(int)
+            h, w = mask.shape
+            inside = visible & (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+            inside[inside] &= mask[uv[inside, 1], uv[inside, 0]] > 0
+            if inside.sum() < 50:
+                continue
+            seen = img[uv[inside, 1], uv[inside, 0]]
+            # compare chromaticity so lighting/exposure differences do not dominate
+            norm = lambda x: x / (x.sum(1, keepdims=True) + 1e-6)
+            err += np.abs(norm(seen) - norm(colors[inside])).sum(1).sum()
+            count += inside.sum()
+        scores.append(err / max(count, 1))
+    best = int(np.argmin(scores))
+    S = candidates[best]
+    # point_cam = R (S (p - c) + c) + t  ->  rotation R S, translation R (c - S c) + t
+    R_new = np.einsum("tij,jk->tik", R, S)
+    t_new = t + np.einsum("tij,j->ti", R, c - S @ c)
+    angle = np.degrees(np.arccos(np.clip((np.trace(S) - 1) / 2, -1, 1)))
+    return R_new, t_new, (f"{len(candidates)} shape-preserving rotations, colour error "
+                          f"{min(scores):.3f} (identity {scores[0]:.3f}); applied a {angle:.0f} deg turn")
 
 
 def episode_constant(values: np.ndarray, name: str, tol: float) -> np.ndarray:
@@ -120,6 +198,8 @@ def main() -> None:
                          "keeps frozen; CoCoNet's was visibly wrong on the foam block (ep 16)")
     ap.add_argument("--smooth_sigma", type=float, default=2.0, help="temporal Gaussian sigma in frames; 0 disables")
     ap.add_argument("--video", type=Path, help="source video; with --preview writes an overlay of what is submitted")
+    ap.add_argument("--object_masks", type=Path, help="SAM2 object mask folder; with --video, resolves rotations of "
+                                                        "symmetric objects (e.g. a cube) by matching mesh colours")
     ap.add_argument("--preview", type=Path)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
@@ -180,11 +260,16 @@ def main() -> None:
     det = np.linalg.det(R_raw)
     if np.abs(det - 1).max() > 1e-3:
         raise SystemExit(f"object rotations are not proper rotations (det range {det.min()}..{det.max()})")
+    mesh = trimesh.load(args.aligned_mesh, force="mesh")
+    if args.video and args.object_masks:
+        K_all = np.asarray(d["observations"]["K_full"], np.float64)
+        check_frames = sorted(set(range(0, min(len(frames), 60), 6)) | set(range(0, len(frames), max(1, len(frames) // 20))))
+        R_raw, t_raw, note = resolve_symmetry_by_color(mesh, R_raw, t_raw, K_all, args.video, args.object_masks, check_frames)
+        print(f"  symmetry: {note}")
     R, t = smooth_rotations(R_raw, args.smooth_sigma), smooth_series(t_raw, args.smooth_sigma)
     step = lambda Rs: np.degrees(Rotation.from_matrix(np.einsum("tji,tjk->tik", Rs[1:], Rs[:-1])).magnitude()).mean()
     print(f"  object ({args.object_rotation} rotation): rotation change {step(R_raw):.2f} -> {step(R):.2f} deg/frame, "
           f"translation jitter {jitter(t_raw[:, None]) * 100:.3f} -> {jitter(t[:, None]) * 100:.3f} cm/frame^2")
-    mesh = trimesh.load(args.aligned_mesh, force="mesh")
     surface = np.asarray(mesh.sample(1000))
     posed = np.einsum("tij,pj->tpi", R, surface) + t[:, None]
     gap = np.array([np.sqrt(((scorer_verts[i, ::4, None] - posed[i, None]) ** 2).sum(-1).min()) for i in range(len(posed))])
@@ -192,8 +277,11 @@ def main() -> None:
           f"frames within 2 cm: {(gap < 0.02).sum()}/{len(gap)}")
     print(f"  object extents {mesh.extents.round(3)} m, translation range z {t[:, 2].min():.2f}..{t[:, 2].max():.2f} m")
     if args.preview and args.video:
+        verts_o = np.asarray(mesh.vertices, np.float64)
+        rgb = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(int) if mesh.visual.kind == "vertex" \
+            else np.tile([40, 40, 255], (len(verts_o), 1))
         write_preview(args.video, args.preview, np.asarray(d["observations"]["K_full"], np.float64),
-                      scorer_verts[:, ::12], posed[:, ::2])
+                      scorer_verts[:, ::12], np.einsum("tij,pj->tpi", R, verts_o) + t[:, None], rgb)
         print(f"  preview: {args.preview}")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

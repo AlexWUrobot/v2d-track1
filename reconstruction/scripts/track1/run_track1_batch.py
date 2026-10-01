@@ -234,7 +234,7 @@ def run_episode(ep: dict, d: dict) -> list:
         "-v", f"{Path.cwd()}:/r", "-w", "/r", "v2d_cari4d", "python", "scripts/track1/cari4d_to_v2d_track1.py",
         "--refined", str(refined), "--aligned_mesh", str(W / "cari4d" / seq / "export" / seq / "object_mesh" / "output_aligned.glb"),
         "--mhr_assets", str(WEIGHTS / "cari4d" / "sam3d_body"), "--episode", str(ep["index"]), "--out_dir", str(SUBMISSION),
-        "--video", str(video), "--preview", str(W / "submission_preview.mp4")],
+        "--video", str(video), "--object_masks", str(masks / "1"), "--preview", str(W / "submission_preview.mp4")],
         check=True))
     return log
 
