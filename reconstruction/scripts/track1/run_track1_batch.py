@@ -106,18 +106,22 @@ def detect(episodes: list[dict]) -> dict:
             image = extract_frame(video, frame, ep_dir(ep) / "frames" / f"{frame:06d}.png")
             humans = detect_boxes(image, "person", ep_dir(ep) / f"gdino_human_{frame:06d}.json")
             objects = detect_boxes(image, ep["prompt"], ep_dir(ep) / f"gdino_object_{frame:06d}.json")
-            if humans and objects:
+            if (humans or "human_box" in o) and (objects or "object_box" in o):
                 break
         else:
-            print(f"episode {ep['index']}: no frame with both a person and '{ep['object']}' -- set ref_frame in overrides.json")
+            print(f"episode {ep['index']}: no frame with both a person and '{ep['object']}' -- set ref_frame or "
+                  f"human_box/object_box in overrides.json")
             detections[str(ep["index"])] = None
             continue
         k = int(o.get("object_index", 0))
-        detections[str(ep["index"])] = {"ref_frame": frame, "object": ep["object"], "human_box": humans[0]["box"],
-                                        "object_box": objects[k]["box"], "object_index": k,
+        human_box = o.get("human_box") or humans[0]["box"]
+        object_box = o.get("object_box") or objects[k]["box"]
+        detections[str(ep["index"])] = {"ref_frame": frame, "object": ep["object"], "human_box": human_box,
+                                        "object_box": object_box, "object_index": -1 if "object_box" in o else k,
                                         "object_candidates": objects, "overridden": bool(o)}
-        print(f"episode {ep['index']:2d}: ref frame {frame}, person {humans[0]['confidence']:.2f}, "
-              f"object #{k} of {len(objects)} ({objects[k]['confidence']:.2f})")
+        person = "manual box" if "human_box" in o else "{:.2f}".format(humans[0]["confidence"])
+        chosen = "manual box" if "object_box" in o else "#{} of {} ({:.2f})".format(k, len(objects), objects[k]["confidence"])
+        print(f"episode {ep['index']:2d}: ref frame {frame}, person {person}, object {chosen}")
     # one mesh per object, from the episode where its box is largest
     sources = {}
     for i, d in detections.items():
@@ -149,7 +153,7 @@ def contact_sheet(episodes: list[dict], detections: dict, out: Path, tile=(512, 
                     draw.text((c["box"]["x0"] * sx + 3, c["box"]["y0"] * sy + 2), f"#{j}", fill="yellow")
             draw.rectangle(scale(d["human_box"]), outline=(40, 140, 255), width=3)
             draw.rectangle(scale(d["object_box"]), outline="red", width=4)
-            draw.text((d["object_box"]["x0"] * sx + 3, d["object_box"]["y0"] * sy + 2), f"#{d['object_index']}", fill="red")
+            draw.text((d["object_box"]["x0"] * sx + 3, d["object_box"]["y0"] * sy + 2), "manual" if d["object_index"] < 0 else f"#{d['object_index']}", fill="red")
         label = f"ep {ep['index']}  f{frame}  {ep['object']}" + ("  [mesh]" if d and d["mesh_source"] else "")
         draw.rectangle((0, 0, tile[0], 18), fill="black")
         draw.text((4, 3), label if d else f"ep {ep['index']}  NO DETECTION", fill="white" if d else "red")
@@ -229,7 +233,8 @@ def run_episode(ep: dict, d: dict) -> list:
         "docker", "run", "--rm", "--runtime=nvidia", "--gpus", "all", "--user", "{}:{}".format(*_ids()), "-e", "HOME=/tmp",
         "-v", f"{Path.cwd()}:/r", "-w", "/r", "v2d_cari4d", "python", "scripts/track1/cari4d_to_v2d_track1.py",
         "--refined", str(refined), "--aligned_mesh", str(W / "cari4d" / seq / "export" / seq / "object_mesh" / "output_aligned.glb"),
-        "--mhr_assets", str(WEIGHTS / "cari4d" / "sam3d_body"), "--episode", str(ep["index"]), "--out_dir", str(SUBMISSION)],
+        "--mhr_assets", str(WEIGHTS / "cari4d" / "sam3d_body"), "--episode", str(ep["index"]), "--out_dir", str(SUBMISSION),
+        "--video", str(video), "--preview", str(W / "submission_preview.mp4")],
         check=True))
     return log
 

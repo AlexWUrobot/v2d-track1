@@ -32,6 +32,8 @@ import torch
 import trimesh
 
 import roma
+from scipy.ndimage import gaussian_filter1d
+from scipy.spatial.transform import Rotation
 from lib_mhr.mhr_layer import MHRParametricBackend
 from lib_mhr.rotations import rot6d_to_rotmat
 from sam_3d_body.models.modules.mhr_utils import compact_cont_to_model_params_body
@@ -55,6 +57,49 @@ def cari4d_model_params(head, pr: dict, device) -> tuple[torch.Tensor, torch.Ten
     return model_params, t("mhr_shape")
 
 
+def smooth_series(x: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian temporal smoothing along frames (sigma in frames; 0 disables)."""
+    return x if sigma <= 0 else gaussian_filter1d(x, sigma, axis=0, mode="nearest")
+
+
+def smooth_rotations(R: np.ndarray, sigma: float) -> np.ndarray:
+    """Smooth [T,3,3] rotations: hemisphere-consistent quaternions, Gaussian filter, renormalise."""
+    if sigma <= 0:
+        return R
+    q = Rotation.from_matrix(R).as_quat()
+    for i in range(1, len(q)):
+        if np.dot(q[i], q[i - 1]) < 0:
+            q[i] = -q[i]
+    q = gaussian_filter1d(q, sigma, axis=0, mode="nearest")
+    return Rotation.from_quat(q / np.linalg.norm(q, axis=1, keepdims=True)).as_matrix()
+
+
+def jitter(x: np.ndarray) -> float:
+    """Mean norm of the second frame difference, the quantity ACC-H / ACC-O compare."""
+    return float(np.linalg.norm(np.diff(x, 2, axis=0).reshape(len(x) - 2, -1, 3), axis=-1).mean())
+
+
+def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: np.ndarray, scale: float = 0.5) -> None:
+    """Overlay the submitted body (blue) and object (red) points on the source video."""
+    import cv2
+    cap = cv2.VideoCapture(str(video))
+    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) * scale), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) * scale)
+    writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), cap.get(cv2.CAP_PROP_FPS) or 30, (w, h))
+    for i in range(len(body)):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        frame = cv2.resize(frame, (w, h))
+        for points, color in ((body[i], (255, 140, 40)), (obj[i], (40, 40, 255))):
+            uv = points @ K[i].T
+            uv = uv[:, :2] / uv[:, 2:3] * scale
+            for u, v in uv[(uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)].astype(int):
+                cv2.circle(frame, (int(u), int(v)), 1, color, -1)
+        cv2.putText(frame, f"frame {i:06d}", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        writer.write(frame)
+    writer.release()
+
+
 def episode_constant(values: np.ndarray, name: str, tol: float) -> np.ndarray:
     spread = float(np.abs(values - values[0]).max())
     print(f"  {name}: max per-frame deviation {spread:.2e}")
@@ -70,6 +115,12 @@ def main() -> None:
     ap.add_argument("--mhr_assets", type=Path, required=True, help="CARI4D weights sam3d_body directory")
     ap.add_argument("--episode", type=int, required=True)
     ap.add_argument("--out_dir", type=Path, required=True)
+    ap.add_argument("--object_rotation", choices=["foundationpose", "cari4d"], default="foundationpose",
+                    help="FoundationPose's tracked rotation (CARI4D's input), or CoCoNet's prediction that refinement "
+                         "keeps frozen; CoCoNet's was visibly wrong on the foam block (ep 16)")
+    ap.add_argument("--smooth_sigma", type=float, default=2.0, help="temporal Gaussian sigma in frames; 0 disables")
+    ap.add_argument("--video", type=Path, help="source video; with --preview writes an overlay of what is submitted")
+    ap.add_argument("--preview", type=Path)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
     device = torch.device(args.device)
@@ -108,12 +159,31 @@ def main() -> None:
         if err.mean() > 0.005:
             raise SystemExit("body check failed: converted parameters do not reproduce CARI4D's body")
 
-    # --- object: CARI4D poses its recentred aligned mesh with pose_abs_postopt (object-to-camera, metres) ---
-    T = pr["pose_abs_postopt"].astype(np.float64)
-    R, t = T[:, :3, :3], T[:, :3, 3]
-    det = np.linalg.det(R)
+        # --- smoothing: human pose params (angles unwrapped first), then decode what is actually submitted --
+        raw_body = scorer_verts
+        if args.smooth_sigma > 0:
+            unwrapped = pose.copy()
+            unwrapped[:, 3:] = np.unwrap(unwrapped[:, 3:], axis=0)
+            pose = smooth_series(unwrapped, args.smooth_sigma)
+            full = torch.as_tensor(np.concatenate([pose, np.broadcast_to(scales, (len(pose), 68))], 1),
+                                   dtype=torch.float32, device=device)
+            verts, _ = mhr(sh, full, torch.zeros(len(pose), 72, device=device), True)
+            scorer_verts = (verts / 100.0 * flip).cpu().double().numpy()
+        print(f"  human vertex jitter {jitter(raw_body[:, ::10]) * 100:.3f} -> {jitter(scorer_verts[:, ::10]) * 100:.3f} cm/frame^2 "
+              f"(sigma {args.smooth_sigma})")
+
+    # --- object: aligned mesh posed object-to-camera in metres -------------------------------------------
+    # Rotation from FoundationPose tracking (CARI4D's input) by default; translation from contact refinement.
+    R_src = pr["pose_abs_postopt"] if args.object_rotation == "cari4d" else np.asarray(d["in"]["pose_abs"])
+    R_raw = R_src.astype(np.float64)[:, :3, :3]
+    t_raw = pr["pose_abs_postopt"].astype(np.float64)[:, :3, 3]
+    det = np.linalg.det(R_raw)
     if np.abs(det - 1).max() > 1e-3:
         raise SystemExit(f"object rotations are not proper rotations (det range {det.min()}..{det.max()})")
+    R, t = smooth_rotations(R_raw, args.smooth_sigma), smooth_series(t_raw, args.smooth_sigma)
+    step = lambda Rs: np.degrees(Rotation.from_matrix(np.einsum("tji,tjk->tik", Rs[1:], Rs[:-1])).magnitude()).mean()
+    print(f"  object ({args.object_rotation} rotation): rotation change {step(R_raw):.2f} -> {step(R):.2f} deg/frame, "
+          f"translation jitter {jitter(t_raw[:, None]) * 100:.3f} -> {jitter(t[:, None]) * 100:.3f} cm/frame^2")
     mesh = trimesh.load(args.aligned_mesh, force="mesh")
     surface = np.asarray(mesh.sample(1000))
     posed = np.einsum("tij,pj->tpi", R, surface) + t[:, None]
@@ -121,6 +191,10 @@ def main() -> None:
     print(f"  body -> object surface gap per frame: min {gap.min() * 100:.1f} cm, median {np.median(gap) * 100:.1f} cm, "
           f"frames within 2 cm: {(gap < 0.02).sum()}/{len(gap)}")
     print(f"  object extents {mesh.extents.round(3)} m, translation range z {t[:, 2].min():.2f}..{t[:, 2].max():.2f} m")
+    if args.preview and args.video:
+        write_preview(args.video, args.preview, np.asarray(d["observations"]["K_full"], np.float64),
+                      scorer_verts[:, ::12], posed[:, ::2])
+        print(f"  preview: {args.preview}")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     stem = args.out_dir / f"episode_{args.episode:06d}"
