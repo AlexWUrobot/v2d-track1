@@ -45,6 +45,7 @@ WEIGHTS = Path("data/weights")
 SUBMISSION = WORK / "submission_episodes"
 CANDIDATE_REF_FRAMES = (0, 15, 30, 60, 90, 120, 180, 240)
 SUBMISSION_FACE_BUDGET = 4000  # the kit pads/decimates to 4096 faces; track with what gets scored
+REFINE_WINDOW = 360  # frames per refinement window; 360 fit in 16 GB with ~6 GB to spare (episode 16)
 
 
 def load_episodes(dataset: Path) -> list[dict]:
@@ -227,7 +228,10 @@ def run_episode(ep: dict, d: dict) -> list:
     refined = W / "cari4d" / seq / "inference" / "refined.pth"
     step(log, "cari4d", refined.exists(), lambda: run_inference(
         video_path=str(video), mask_h5_path=str(h5), object_mesh_path=str(mesh), weights_path=str(WEIGHTS / "cari4d"),
-        output_dir=str(W / "cari4d"), download_models=False, expected_frames=ep["length"]))
+        output_dir=str(W / "cari4d"), download_models=False, expected_frames=ep["length"],
+        # full-clip refinement (batch 0) runs out of 16 GB beyond ~400 frames: optimise contiguous windows instead,
+        # with steps scaled so every frame gets about the 300 full-clip updates
+        postopt_batch_size=REFINE_WINDOW, postopt_num_steps=max(300, round(300 * ep["length"] / REFINE_WINDOW))))
     out_npz = SUBMISSION / f"{seq}.npz"
     step(log, "convert", out_npz.exists(), lambda: subprocess.run([
         "docker", "run", "--rm", "--runtime=nvidia", "--gpus", "all", "--user", "{}:{}".format(*_ids()), "-e", "HOME=/tmp",
