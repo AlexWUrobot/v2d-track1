@@ -218,26 +218,49 @@ def main() -> None:
         model_params, shape = cari4d_model_params(head, pr, device)
         mp = model_params.cpu().double().numpy()
         shape_np = shape.cpu().double().numpy()
-        scales = episode_constant(mp[:, 136:], "scales", 1e-5)
-        shape_c = episode_constant(shape_np, "shape", 1e-5)
         pose = mp[:, :136]
-
-        # --- check 1: the scorer's decode of what we submit == CARI4D's own body -------------------------
         cari4d_verts = backend.vertices_only({k: torch.as_tensor(v, device=device) for k, v in pr.items()
                                               if k.startswith("mhr_")}).cpu().double().numpy()
         mhr = torch.jit.load(str(backend.mhr_model_path), map_location=device).eval()
         flip = torch.tensor(FLIP, device=device, dtype=torch.float32)
-        full = torch.as_tensor(np.concatenate([pose, np.broadcast_to(scales, (len(pose), 68))], 1),
-                               dtype=torch.float32, device=device)
-        sh = torch.as_tensor(shape_c, dtype=torch.float32, device=device).expand(len(pose), -1).contiguous()
-        verts, _ = mhr(sh, full, torch.zeros(len(pose), 72, device=device), True)
-        scorer_verts = (verts / 100.0 * flip).cpu().double().numpy()
+
+        def decode(pose_: np.ndarray, scales_: np.ndarray, shape_: np.ndarray) -> np.ndarray:
+            """The scorer's body: diag(1,-1,-1) @ MHR(shape, [pose, scales], expr=0) / 100, in metres."""
+            n = len(pose_)
+            full_ = torch.as_tensor(np.concatenate([pose_, np.broadcast_to(scales_, (n, 68))], 1), dtype=torch.float32, device=device)
+            sh_ = torch.as_tensor(np.broadcast_to(shape_, (n, 45)).copy(), dtype=torch.float32, device=device)
+            out = [mhr(sh_[a:a + 256], full_[a:a + 256], torch.zeros(len(full_[a:a + 256]), 72, device=device), True)[0]
+                   for a in range(0, n, 256)]
+            return (torch.cat(out) / 100.0 * flip).cpu().double().numpy()
+
+        # --- check 1 (strict): per-frame identities must reproduce CARI4D's own body exactly --------------
+        exact = np.linalg.norm(decode(pose, mp[:, 136:], shape_np) - cari4d_verts, axis=-1)
+        print(f"  conversion check (per-frame identity, expr=0 vs CARI4D face): mean {exact.mean() * 1000:.2f} mm, "
+              f"max {exact.max() * 1000:.2f} mm")
+        if exact.mean() > 0.003:
+            raise SystemExit("conversion check failed: converted parameters do not reproduce CARI4D's body")
+
+        # --- one identity per episode (Track 1 requires it): best of median, mean and sampled frames --------
+        episode_constant(mp[:, 136:], "scales", 1e-5)
+        episode_constant(shape_np, "shape", 1e-5)
+        sample = np.arange(0, len(pose), max(1, len(pose) // 60))
+        candidates = {"median": (np.median(mp[:, 136:], 0), np.median(shape_np, 0)),
+                      "mean": (mp[:, 136:].mean(0), shape_np.mean(0))}
+        for f in np.linspace(0, len(pose) - 1, 16).astype(int):
+            candidates[f"frame {f}"] = (mp[f, 136:], shape_np[f])
+        fit = {name: np.linalg.norm(decode(pose[sample], sc, sh) - cari4d_verts[sample], axis=-1).mean()
+               for name, (sc, sh) in candidates.items()}
+        best = min(fit, key=fit.get)
+        scales, shape_c = candidates[best]
+        scorer_verts = decode(pose, scales, shape_c)
         err = np.linalg.norm(scorer_verts - cari4d_verts, axis=-1)
-        print(f"  body check (scorer MHR vs CARI4D vertices, expr=0 vs CARI4D face): "
-              f"mean {err.mean() * 1000:.2f} mm, max {err.max() * 1000:.2f} mm, "
-              f"height {np.ptp(scorer_verts[0, :, 1]):.2f} m, depth {scorer_verts[:, :, 2].mean():.2f} m")
-        if err.mean() > 0.005:
-            raise SystemExit("body check failed: converted parameters do not reproduce CARI4D's body")
+        print(f"  episode identity: {best} (median would give {fit['median'] * 1000:.2f} mm); body vs CARI4D "
+              f"mean {err.mean() * 1000:.2f} mm, max {err.max() * 1000:.2f} mm, height {np.ptp(scorer_verts[0, :, 1]):.2f} m, "
+              f"depth {scorer_verts[:, :, 2].mean():.2f} m")
+        if err.mean() > 0.020:
+            raise SystemExit("identity check failed: no single body identity fits CARI4D's per-frame bodies within 20 mm")
+        if err.mean() > 0.010:
+            print("  WARNING identity varies strongly; consider refitting pose with tools/track1/mesh_to_mhr_params.py")
 
         # --- smoothing: human pose params (angles unwrapped first), then decode what is actually submitted --
         raw_body = scorer_verts
@@ -245,10 +268,7 @@ def main() -> None:
             unwrapped = pose.copy()
             unwrapped[:, 3:] = np.unwrap(unwrapped[:, 3:], axis=0)
             pose = smooth_series(unwrapped, args.smooth_sigma)
-            full = torch.as_tensor(np.concatenate([pose, np.broadcast_to(scales, (len(pose), 68))], 1),
-                                   dtype=torch.float32, device=device)
-            verts, _ = mhr(sh, full, torch.zeros(len(pose), 72, device=device), True)
-            scorer_verts = (verts / 100.0 * flip).cpu().double().numpy()
+            scorer_verts = decode(pose, scales, shape_c)
         print(f"  human vertex jitter {jitter(raw_body[:, ::10]) * 100:.3f} -> {jitter(scorer_verts[:, ::10]) * 100:.3f} cm/frame^2 "
               f"(sigma {args.smooth_sigma})")
 
