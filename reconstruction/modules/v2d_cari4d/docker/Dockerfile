@@ -1,4 +1,8 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
+# Blackwell (sm_120) port: build CUDA extensions for RTX 50xx without a GPU at build time.
+ENV TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 12.0"
+# The 2.7.1 base ships CMake 4, which rejects the old minimum versions in pybind11 v2.10 / Eigen / mycpp.
+ENV CMAKE_POLICY_VERSION_MINIMUM=3.5
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=US/Pacific
 WORKDIR /app
@@ -11,18 +15,18 @@ RUN cd / && wget -q https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.
 
 RUN pip install numpy==1.26.3 scipy joblib scikit-learn ruamel.yaml trimesh pyyaml opencv-python imageio imageio-ffmpeg "imageio[pyav]" open3d transformations warp-lang einops kornia pyrender av h5py hdf5plugin videoio==0.3.0 scikit-image meshcat webdataset omegaconf pypng roma seaborn opencv-contrib-python openpyxl wandb matplotlib tqdm pillow accelerate timm yacs smplx tensorboardx pycocotools rtree xatlas
 RUN pip install pytorch-lightning hydra-core hydra-submitit-launcher hydra-colorlog pyrootutils networkx==3.2.1 rich dill pandas jsonlines loguru optree fvcore cython py-soma-x==0.2.1
-RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu124.html
-RUN FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install "git+https://github.com/facebookresearch/pytorch3d.git@v0.7.9"
-RUN git clone https://github.com/NVlabs/nvdiffrast /workspace/third_party/nvdiffrast && cd /workspace/third_party/nvdiffrast && pip install setuptools wheel ninja && TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install . --no-build-isolation
+RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.7.1_cu128.html
+RUN FORCE_CUDA=1 pip install --no-build-isolation "git+https://github.com/facebookresearch/pytorch3d.git@v0.7.9"
+RUN git clone https://github.com/NVlabs/nvdiffrast /workspace/third_party/nvdiffrast && cd /workspace/third_party/nvdiffrast && pip install setuptools wheel ninja && pip install . --no-build-isolation
 RUN pip install --no-deps "git+https://github.com/EasternJournalist/utils3d.git@3fab839f0be9931dac7c8488eb0e1600c236e183" && pip install "git+https://github.com/microsoft/MoGe.git@925b8ed835a7a9cdb7578ba15c658a0afc969030"
 
-RUN apt-get update && apt-get install -y libnvinfer-bin=10.7.0.23-1+cuda12.6 libnvinfer10=10.7.0.23-1+cuda12.6 libnvinfer-lean10=10.7.0.23-1+cuda12.6 libnvinfer-plugin10=10.7.0.23-1+cuda12.6 libnvinfer-vc-plugin10=10.7.0.23-1+cuda12.6 libnvinfer-dispatch10=10.7.0.23-1+cuda12.6 libnvonnxparsers10=10.7.0.23-1+cuda12.6 && rm -rf /var/lib/apt/lists/*
-RUN pip install fast_simplification gdown "tensorrt-cu12==10.7.0.post1"
+# Blackwell port: TensorRT 10.7 apt pins removed; CARI4D runs FoundationPose with the nvlabs_pytorch backend.
+RUN pip install fast_simplification gdown "tensorrt-cu12==10.9.0.34"
 
 COPY v2d_foundation_pose/lib/FoundationPose/mycpp /workspace/v2d_foundation_pose/lib/FoundationPose/mycpp
 COPY v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda /workspace/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda
 RUN cd /workspace/v2d_foundation_pose/lib/FoundationPose/mycpp && mkdir -p build && cd build && cmake .. -DPYTHON_EXECUTABLE=$(which python) && make -j11
-RUN cd /workspace/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda && TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install -e .
+RUN cd /workspace/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda && pip install -e .
 
 COPY v2d_common /workspace/v2d_common
 COPY v2d_mv /workspace/v2d_mv

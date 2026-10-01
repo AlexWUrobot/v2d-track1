@@ -1,4 +1,4 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 
@@ -11,7 +11,9 @@ RUN apt-get update && apt-get install -y \
 
 RUN git clone https://github.com/IDEA-Research/GroundingDINO.git /tmp/GroundingDINO && \
     cd /tmp/GroundingDINO && \
-    FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="7.0;7.5;8.0;8.6;8.9;9.0" \
+    sed -i -E 's/AT_DISPATCH_FLOATING_TYPES\(([A-Za-z_]+)\.type\(\)/AT_DISPATCH_FLOATING_TYPES(\1.scalar_type()/' \
+        groundingdino/models/GroundingDINO/csrc/MsDeformAttn/ms_deform_attn_cuda.cu && \
+    FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0" \
     pip install --no-build-isolation . && \
     rm -rf /tmp/GroundingDINO
 

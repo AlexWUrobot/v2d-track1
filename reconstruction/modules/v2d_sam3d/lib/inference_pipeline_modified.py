@@ -6,6 +6,7 @@
 from typing import Union, Optional
 from copy import deepcopy
 import numpy as np
+import os
 import torch
 from tqdm import tqdm
 import torchvision
@@ -390,6 +391,30 @@ class InferencePipelinePointMap(InferencePipeline):
             "optim_accepted": flag_optim,
         }
 
+    def _offload_generators_if_low_vram(self) -> None:
+        """Move the finished stage-1/2 generators to CPU before decoding.
+
+        All models stay resident by default, which exceeds 16 GB GPUs (e.g. RTX 5080 Laptop)
+        at decode_slat. SAM3D_LOW_VRAM=1/0 forces this on/off; by default it runs below 24 GB.
+        """
+        flag = os.environ.get("SAM3D_LOW_VRAM")
+        if flag is None:
+            enabled = torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 24 * 1024**3
+        else:
+            enabled = flag == "1"
+        if not enabled:
+            return
+        for name in ("ss_generator", "slat_generator"):
+            if name in self.models:
+                self.models[name].to("cpu")
+        for module in getattr(self, "condition_embedders", {}).values():
+            if isinstance(module, torch.nn.Module):
+                module.to("cpu")
+        if isinstance(getattr(self, "depth_model", None), torch.nn.Module):
+            self.depth_model.to("cpu")
+        torch.cuda.empty_cache()
+        logger.info(f"Low-VRAM mode: generators offloaded, {torch.cuda.memory_allocated() / 1024**3:.1f} GiB allocated")
+
     def run(
         self,
         image: Union[None, Image.Image, np.ndarray],
@@ -462,6 +487,7 @@ class InferencePipelinePointMap(InferencePipeline):
                 inference_steps=stage2_inference_steps,
                 use_distillation=use_stage2_distillation,
             )
+            self._offload_generators_if_low_vram()
             outputs = self.decode_slat(
                 slat, self.decode_formats if decode_formats is None else decode_formats
             )

@@ -8,9 +8,22 @@
 
 import numpy as np
 import kornia
+import os
 import torch
 
 from Utils import depth2xyzmap_batch
+
+
+def _full_res_warp_chunk() -> int:
+  """Hypotheses warped per full-resolution chunk. Chunking is exact (nearest warps); it only bounds memory.
+
+  CARI4D_FP_WARP_CHUNK overrides it; the default drops from 128 to 32 below 24 GB (e.g. 16 GB RTX 5080 Laptop).
+  """
+  if os.environ.get("CARI4D_FP_WARP_CHUNK"):
+    return int(os.environ["CARI4D_FP_WARP_CHUNK"])
+  if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 24 * 1024**3:
+    return 32
+  return 128
 
 
 class FoundationPoseBatchData:
@@ -125,9 +138,13 @@ class FoundationPoseScoreDataProcessor:
     batch.poseA = batch.poseA.cuda()
     batch.Ks = batch.Ks.cuda()
     if batch.xyz_mapAs is None:
-      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-      batch.xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)
-      batch.xyz_mapAs = kornia.geometry.transform.warp_perspective(batch.xyz_mapAs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
+      chunk = _full_res_warp_chunk()
+      xyz_mapAs_list = []
+      for i in range(0, bs, chunk):
+        depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)
+        xyz_mapAs_list.append(kornia.geometry.transform.warp_perspective(xyz_mapAs, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
+      batch.xyz_mapAs = torch.cat(xyz_mapAs_list, 0)
     batch.xyz_mapAs = batch.xyz_mapAs.cuda()
     invalid = batch.xyz_mapAs[:,2:3]<0.1
     batch.xyz_mapAs = batch.xyz_mapAs-batch.poseA[:,:3,3].reshape(bs,3,1,1)
@@ -137,10 +154,11 @@ class FoundationPoseScoreDataProcessor:
       batch.xyz_mapAs[invalid.expand(bs,3,-1,-1)] = 0
     if batch.xyz_mapBs is None:
       xyz_mapBs_list = []
-      for i in range(0, bs, 128):
-        depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.expand(bs,-1,-1,-1)[i:i+128], crop_to_oris[i:i+128], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-        xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks[i:i+128], zfar=np.inf).permute(0,3,1,2)
-        xyz_mapBs_list.append(kornia.geometry.transform.warp_perspective(xyz_mapBs, tf_to_crops[i:i+128], dsize=(H,W), mode='nearest', align_corners=False))
+      chunk = _full_res_warp_chunk()
+      for i in range(0, bs, chunk):
+        depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)
+        xyz_mapBs_list.append(kornia.geometry.transform.warp_perspective(xyz_mapBs, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
       batch.xyz_mapBs = torch.cat(xyz_mapBs_list, 0)
     batch.xyz_mapBs = batch.xyz_mapBs.cuda()
     invalid = batch.xyz_mapBs[:,2:3]<0.1

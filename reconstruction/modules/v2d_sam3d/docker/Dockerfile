@@ -1,4 +1,7 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
+# Blackwell (sm_120) port: compile CUDA extensions for RTX 50xx without a GPU at build time.
+ENV TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 12.0"
+ENV FORCE_CUDA=1
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 
@@ -20,8 +23,8 @@ RUN apt-get update && apt-get install -y \
 
 # Heavy deps that need special install procedures
 RUN pip3 install gsplat
-RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu124.html
-RUN pip3 install "git+https://github.com/facebookresearch/pytorch3d.git"
+RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.7.1_cu128.html
+RUN pip3 install --no-build-isolation "git+https://github.com/facebookresearch/pytorch3d.git"
 RUN pip3 install git+https://github.com/microsoft/MoGe.git@a8c37341bc0325ca99b9d57981cc3bb2bd3e255b#egg=moge
 
 RUN git clone https://github.com/facebookresearch/sam-3d-objects.git /tmp/sam-3d-objects && \
@@ -32,20 +35,20 @@ RUN git clone https://github.com/facebookresearch/sam-3d-objects.git /tmp/sam-3d
 # Without it, scene.geometry.items() returns raw mesh vertices missing the
 # per-node transform — render_debug_image projections land at the wrong place.
 RUN pip install loguru timm open3d astor easydict networkx
-RUN pip install cumm-cu124 spconv-cu124
+RUN pip install cumm-cu126 spconv-cu126
 RUN pip install lightning
 RUN pip install xatlas pyvista pymeshfix igraph imageio
 RUN git clone https://github.com/NVlabs/nvdiffrast /tmp/nvdiffrast && \
     pip install setuptools wheel ninja && \
-    TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install /tmp/nvdiffrast --no-build-isolation && \
+    pip install /tmp/nvdiffrast --no-build-isolation && \
     rm -rf /tmp/nvdiffrast
 
 # Required by sam-3d-objects on A100/H100/H200: inference_pipeline.set_attention_backend()
 # unconditionally sets ATTN_BACKEND=flash_attn on those GPUs and the sparse module then
 # does `import flash_attn` at import time. Other GPUs (e.g. RTX 6000 Ada) keep ATTN=sdpa
 # and never touch this package.
-RUN pip install packaging && \
-    MAX_JOBS=4 pip install flash-attn==2.7.4.post1 --no-build-isolation
+# Blackwell port: flash-attn is skipped; RTX 50xx uses the sdpa backend (see comment above).
+RUN pip install packaging
 
 # pyrender + its X11 client-lib import deps (libxrender1 etc.). pyrender's
 # __init__ unconditionally imports pyglet.window, which dlopens libX11/Xrender
@@ -54,6 +57,8 @@ RUN pip install packaging && \
 # doesn't invalidate that cache layer.
 RUN apt-get update && apt-get install -y \
     libxrender1 libxext6 libsm6 libx11-6 \
+    # Blackwell port: open3d needs libusb, which the 2.7.1 base image omits.
+    libusb-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install "pyrender==0.1.45" "pyglet==2.1.15"
 
