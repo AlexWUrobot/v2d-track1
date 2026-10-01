@@ -560,7 +560,10 @@ def run_foundationpose_mhr_export(
         selection_diagnostics["fp_full_image_iou"].append(float(metric_values["iou"]))
         selection_diagnostics["fp_tolerant_precision"].append(float(metric_values["precision"]))
         selection_diagnostics["fp_tolerant_recall"].append(float(metric_values["recall"]))
-        selection_diagnostics["fp_centroid_distance"].append(float(metric_values["centroid_distance"]))
+        # No visible rendered pixels (object fully behind the person, e.g. a hula hoop being stepped through) leaves
+        # the selection metric at inf; record it as unavailable (NaN) like the other no-metric diagnostics.
+        centroid_distance = float(metric_values["centroid_distance"])
+        selection_diagnostics["fp_centroid_distance"].append(centroid_distance if np.isfinite(centroid_distance) else float("nan"))
         selection_diagnostics["fp_confirmation_count"].append(int(confirmation_count))
         selection_diagnostics["fp_rejection_mask"].append(int(rejection_mask))
         selection_diagnostics["fp_reliable"].append(bool(reliable_frame))
