@@ -131,8 +131,12 @@ def symmetry_rotations(mesh, tol: float = 0.025) -> tuple[np.ndarray, list[np.nd
     return c, keep
 
 
+COLOUR_DECISIVE_GAIN = 0.15   # colour must beat the unrotated pose by this fraction to override continuity
+COLOUR_TIE = 0.05             # candidates within this fraction of the best colour score count as equally good
+
+
 def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: list[int],
-                              apply: slice = slice(None)) -> tuple[np.ndarray, np.ndarray, str]:
+                              apply: slice = slice(None), previous: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, str]:
     """Pick the shape-preserving rotation whose vertex colours best match the video inside the object mask.
 
     Scores ``frames`` (absolute frame indexes) and applies the winner to frames ``apply`` only, so each
@@ -173,15 +177,25 @@ def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: l
             err += np.abs(norm(seen) - norm(colors[inside])).sum(1).sum()
             count += inside.sum()
         scores.append(err / max(count, 1))
-    best = int(np.argmin(scores))
+    scores = np.asarray(scores)
+    best_score = float(scores.min())
+    decisive = scores[0] > 0 and (scores[0] - best_score) / scores[0] >= COLOUR_DECISIVE_GAIN
+    pool = np.flatnonzero(scores <= best_score * (1 + COLOUR_TIE)) if decisive else np.arange(len(candidates))
+    # among equally plausible symmetric poses, stay continuous with the previous segment (or turn the least)
+    first = apply.start or 0
+    angle_to = lambda A, B: np.arccos(np.clip((np.trace(A.T @ B) - 1) / 2, -1, 1))
+    cost = [angle_to(R[first] @ candidates[i], previous) if previous is not None else angle_to(candidates[i], np.eye(3))
+            for i in pool]
+    best = int(pool[int(np.argmin(cost))])
     S = candidates[best]
     # point_cam = R (S (p - c) + c) + t  ->  rotation R S, translation R (c - S c) + t
     R_new, t_new = R.copy(), t.copy()
     R_new[apply] = np.einsum("tij,jk->tik", R[apply], S)
     t_new[apply] = t[apply] + np.einsum("tij,j->ti", R[apply], c - S @ c)
     angle = np.degrees(np.arccos(np.clip((np.trace(S) - 1) / 2, -1, 1)))
-    return R_new, t_new, (f"{len(candidates)} shape-preserving rotations, colour error "
-                          f"{min(scores):.3f} (identity {scores[0]:.3f}); applied a {angle:.0f} deg turn")
+    why = "colour-decisive" if decisive else "colour ambiguous, kept continuity"
+    return R_new, t_new, (f"{len(candidates)} shape-preserving rotations, colour error {scores[best]:.3f} "
+                          f"(identity {scores[0]:.3f}; {why}); applied a {angle:.0f} deg turn")
 
 
 def episode_constant(values: np.ndarray, name: str, tol: float) -> np.ndarray:
@@ -300,7 +314,7 @@ def main() -> None:
             n = b - a
             check = sorted(set(range(a, min(b, a + 60), 6)) | set(range(a, b, max(1, n // 20))))
             R_raw, t_raw, note = resolve_symmetry_by_color(mesh, R_raw, t_raw, K_all, args.video, args.object_masks,
-                                                           check, apply=slice(a, b))
+                                                           check, apply=slice(a, b), previous=R_raw[a - 1] if a > 0 else None)
             print(f"  symmetry (frames {a}-{b - 1}): {note}")
     R, t = smooth_rotations(R_raw, args.smooth_sigma), smooth_series(t_raw, args.smooth_sigma)
     step = lambda Rs: np.degrees(Rotation.from_matrix(np.einsum("tji,tjk->tik", Rs[1:], Rs[:-1])).magnitude()).mean()
