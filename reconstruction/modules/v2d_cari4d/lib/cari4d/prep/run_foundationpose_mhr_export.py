@@ -51,6 +51,12 @@ FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_FIRST_THEN_TRACK = "register-first-then-tr
 FOUNDATIONPOSE_SEQUENCE_MODES = frozenset((FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_EVERY_FRAME, FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_FIRST_THEN_TRACK))
 DEFAULT_FOUNDATIONPOSE_SEQUENCE_MODE = FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_EVERY_FRAME
 DEFAULT_WILD_INFERENCE_FOUNDATIONPOSE_SEQUENCE_MODE = FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_FIRST_THEN_TRACK
+# register-first-then-track: a tracked frame is "lost" when the object is visibly observed but the tracked
+# silhouette has IoU below TRACK_LOSS_IOU and recall below TRACK_LOSS_RECALL; that many consecutive lost frames
+# trigger a fresh registration. CARI4D_FP_TRACK_LOSS_FRAMES overrides the count; 0 disables re-registration.
+TRACK_LOSS_IOU = 0.2
+TRACK_LOSS_RECALL = 0.3
+DEFAULT_TRACK_LOSS_FRAMES = 3
 
 
 def _open_ffmpeg_writer(path: str | Path):
@@ -528,6 +534,9 @@ def run_foundationpose_mhr_export(
     pending_pose_centered: np.ndarray | None = None
     pending_confirmation_count = 0
     reacquisition_visible_count = 0
+    track_loss_frames = int(os.environ.get("CARI4D_FP_TRACK_LOSS_FRAMES", DEFAULT_TRACK_LOSS_FRAMES))
+    track_lost_count = 0
+    tracking_reregistration_frames: list[int] = []
     insufficient_evidence_count = 0
     reliable_translation_steps_m: list[float] = []
     visibility_last = 0.0
@@ -625,6 +634,17 @@ def run_foundationpose_mhr_export(
             _tracked_candidates, _tracked_source_ids, _tracked_masks, tracked_metrics = _full_candidate_data(estimator, tracked_pose_centered[None], np.array([-1], dtype=np.int64), np.array([0], dtype=np.int64), K_frame, mask_h, mask_o)
             metric_values = _selected_metric_values(tracked_metrics, 0)
             selected_visibility = float(metric_values["rendered_visibility"])
+            # Tracking never re-checks itself: once it drifts off a clearly visible object it stays lost (V2D Track 1
+            # episode 7: IoU 0.79 -> 0.00 while the iron filled ~3000 mask pixels). Re-register after a short run of
+            # frames whose tracked silhouette misses the observed object.
+            lost = observed_visible_pixels >= support_pixels and not (float(metric_values["iou"]) >= TRACK_LOSS_IOU or float(metric_values["recall"]) >= TRACK_LOSS_RECALL)
+            track_lost_count = track_lost_count + 1 if lost else 0
+            reregister = track_loss_frames > 0 and track_lost_count >= track_loss_frames
+            if reregister:
+                track_lost_count = 0
+                tracking_reregistration_frames.append(idx)
+                last_confirmed_pose_centered = None   # fall through to a fresh registration on this frame
+        if sequence_mode == FOUNDATIONPOSE_SEQUENCE_MODE_REGISTER_FIRST_THEN_TRACK and last_confirmed_pose_centered is not None:
             last_confirmed_pose_centered = tracked_pose_centered
             last_confirmed_pose_cam = tracked_pose_cam
             last_confirmed_pose_world = tracked_pose_world
@@ -706,7 +726,8 @@ def run_foundationpose_mhr_export(
             candidate_count = len(all_candidates_centered)
             reliable_frame = True
             reacquisition_latency = 1
-            initial_registration_frame_index = idx
+            if initial_registration_frame_index < 0:   # keep the first registration; re-registrations are logged
+                initial_registration_frame_index = idx
         if selected_pose_centered is None and tracking_allowed and full_metrics is not None:
             support_keep = (full_metrics.rendered_visible_pixels >= support_pixels) & (full_metrics.rendered_visibility >= reacquisition_thresholds.visibility_floor)
             tracking_indices = np.flatnonzero(support_keep)
@@ -865,6 +886,8 @@ def run_foundationpose_mhr_export(
     if any(len(values) != len(names) for values in diagnostics):
         raise RuntimeError(f"FoundationPose diagnostics do not cover all frames: expected {len(names)}, got {[len(values) for values in diagnostics]}")
     selection_arrays = {key: np.asarray(selection_diagnostics[key], dtype=FOUNDATIONPOSE_SELECTION_DTYPES[key]) for key in FOUNDATIONPOSE_SELECTION_FIELDS}
+    if tracking_reregistration_frames:
+        print(f"FoundationPose re-registered after tracking loss at frames {tracking_reregistration_frames}", flush=True)
     result = {
         "frames": names,
         "camera_id": camera_id,

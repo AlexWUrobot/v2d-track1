@@ -131,8 +131,13 @@ def symmetry_rotations(mesh, tol: float = 0.025) -> tuple[np.ndarray, list[np.nd
     return c, keep
 
 
-def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: list[int]) -> tuple[np.ndarray, np.ndarray, str]:
-    """Pick the shape-preserving rotation whose vertex colours best match the video inside the object mask."""
+def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: list[int],
+                              apply: slice = slice(None)) -> tuple[np.ndarray, np.ndarray, str]:
+    """Pick the shape-preserving rotation whose vertex colours best match the video inside the object mask.
+
+    Scores ``frames`` (absolute frame indexes) and applies the winner to frames ``apply`` only, so each
+    FoundationPose tracking segment (which can register into a different symmetric pose) is resolved alone.
+    """
     import cv2
     V = np.asarray(mesh.vertices, np.float64)
     c, candidates = symmetry_rotations(mesh)
@@ -171,8 +176,9 @@ def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: l
     best = int(np.argmin(scores))
     S = candidates[best]
     # point_cam = R (S (p - c) + c) + t  ->  rotation R S, translation R (c - S c) + t
-    R_new = np.einsum("tij,jk->tik", R, S)
-    t_new = t + np.einsum("tij,j->ti", R, c - S @ c)
+    R_new, t_new = R.copy(), t.copy()
+    R_new[apply] = np.einsum("tij,jk->tik", R[apply], S)
+    t_new[apply] = t[apply] + np.einsum("tij,j->ti", R[apply], c - S @ c)
     angle = np.degrees(np.arccos(np.clip((np.trace(S) - 1) / 2, -1, 1)))
     return R_new, t_new, (f"{len(candidates)} shape-preserving rotations, colour error "
                           f"{min(scores):.3f} (identity {scores[0]:.3f}); applied a {angle:.0f} deg turn")
@@ -201,6 +207,8 @@ def main() -> None:
     ap.add_argument("--object_masks", type=Path, help="SAM2 object mask folder; with --video, resolves rotations of "
                                                         "symmetric objects (e.g. a cube) by matching mesh colours")
     ap.add_argument("--preview", type=Path)
+    ap.add_argument("--fp_pkl", type=Path, help="CARI4D foundationpose/<seq>.pkl; symmetry is resolved per tracking "
+                                                "segment, split at each (re-)registration")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
     device = torch.device(args.device)
@@ -283,9 +291,17 @@ def main() -> None:
     mesh = trimesh.load(args.aligned_mesh, force="mesh")
     if args.video and args.object_masks:
         K_all = np.asarray(d["observations"]["K_full"], np.float64)
-        check_frames = sorted(set(range(0, min(len(frames), 60), 6)) | set(range(0, len(frames), max(1, len(frames) // 20))))
-        R_raw, t_raw, note = resolve_symmetry_by_color(mesh, R_raw, t_raw, K_all, args.video, args.object_masks, check_frames)
-        print(f"  symmetry: {note}")
+        starts = [0]
+        if args.fp_pkl and args.fp_pkl.exists():
+            import pickle
+            source = np.asarray(pickle.load(args.fp_pkl.open("rb"))["fp_emitted_pose_source"]).reshape(len(frames), -1)[:, 0]
+            starts = sorted({0, *np.flatnonzero(source == 6).tolist()})   # PoseSource.INITIAL_REGISTRATION
+        for a, b in zip(starts, starts[1:] + [len(frames)]):
+            n = b - a
+            check = sorted(set(range(a, min(b, a + 60), 6)) | set(range(a, b, max(1, n // 20))))
+            R_raw, t_raw, note = resolve_symmetry_by_color(mesh, R_raw, t_raw, K_all, args.video, args.object_masks,
+                                                           check, apply=slice(a, b))
+            print(f"  symmetry (frames {a}-{b - 1}): {note}")
     R, t = smooth_rotations(R_raw, args.smooth_sigma), smooth_series(t_raw, args.smooth_sigma)
     step = lambda Rs: np.degrees(Rotation.from_matrix(np.einsum("tji,tjk->tik", Rs[1:], Rs[:-1])).magnitude()).mean()
     print(f"  object ({args.object_rotation} rotation): rotation change {step(R_raw):.2f} -> {step(R):.2f} deg/frame, "
