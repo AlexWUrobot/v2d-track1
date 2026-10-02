@@ -81,7 +81,7 @@ class DINOTempRefineNet(nn.Module):
         # This disables the specific function that triggers the 403 error, avoid frequent rate limit error.
         torch.hub._validate_not_a_forked_repo = lambda a, b, c: True
 
-        self.encoder_rgb = torch.hub.load('facebookresearch/dinov2', cfg.dino_model)
+        self.encoder_rgb = torch.hub.load('facebookresearch/dinov2:main', cfg.dino_model)
         for name, params in self.encoder_rgb.named_parameters():
             if 'feat_fuser' in name:
                 params.requires_grad = True
@@ -207,7 +207,7 @@ class DINOTempRefineNet(nn.Module):
 
     @staticmethod
     def load_dino_with_more_channels(c_in, model_name='dinov2_vits14'):
-        model = torch.hub.load('facebookresearch/dinov2', model_name)
+        model = torch.hub.load('facebookresearch/dinov2:main', model_name)
         state = model.state_dict()
 
         # now modify the layers
@@ -367,7 +367,7 @@ class DINOTempHORefineDeltaAndAbs(DINOTempRefineNet):
             return
 
         self.encoder_mask = self.encoder_rgb if self.cfg.mask_dino_type == 'dinov2_vitb14' else torch.hub.load(
-            'facebookresearch/dinov2', self.cfg.mask_dino_type)
+            'facebookresearch/dinov2:main', self.cfg.mask_dino_type)
         embed_dim = self.encoder_mask.embed_dim
         print(f'using {self.cfg.mask_dino_type} for binary mask encoding, embed dim={embed_dim}!')
         c_out = self.cfg.feat_dim_mask  # 768//4
