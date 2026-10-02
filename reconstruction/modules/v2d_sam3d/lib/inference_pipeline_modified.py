@@ -391,18 +391,30 @@ class InferencePipelinePointMap(InferencePipeline):
             "optim_accepted": flag_optim,
         }
 
+    @staticmethod
+    def _low_vram() -> bool:
+        """SAM3D_LOW_VRAM=1/0 forces low-VRAM offloading on/off; by default it is on below 24 GB."""
+        flag = os.environ.get("SAM3D_LOW_VRAM")
+        if flag is None:
+            return torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 24 * 1024**3
+        return flag == "1"
+
+    def _offload_depth_model_if_low_vram(self) -> None:
+        """The MoGe depth model is only used for the pointmap; free it (~1.3 GB) before the generators run."""
+        if not self._low_vram():
+            return
+        model = getattr(getattr(self, "depth_model", None), "model", None)
+        if isinstance(model, torch.nn.Module):
+            model.to("cpu")
+            torch.cuda.empty_cache()
+
     def _offload_generators_if_low_vram(self) -> None:
         """Move the finished stage-1/2 generators to CPU before decoding.
 
         All models stay resident by default, which exceeds 16 GB GPUs (e.g. RTX 5080 Laptop)
-        at decode_slat. SAM3D_LOW_VRAM=1/0 forces this on/off; by default it runs below 24 GB.
+        at decode_slat.
         """
-        flag = os.environ.get("SAM3D_LOW_VRAM")
-        if flag is None:
-            enabled = torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 24 * 1024**3
-        else:
-            enabled = flag == "1"
-        if not enabled:
+        if not self._low_vram():
             return
         for name in ("ss_generator", "slat_generator"):
             if name in self.models:
@@ -410,8 +422,7 @@ class InferencePipelinePointMap(InferencePipeline):
         for module in getattr(self, "condition_embedders", {}).values():
             if isinstance(module, torch.nn.Module):
                 module.to("cpu")
-        if isinstance(getattr(self, "depth_model", None), torch.nn.Module):
-            self.depth_model.to("cpu")
+        self._offload_depth_model_if_low_vram()
         torch.cuda.empty_cache()
         logger.info(f"Low-VRAM mode: generators offloaded, {torch.cuda.memory_allocated() / 1024**3:.1f} GiB allocated")
 
@@ -436,6 +447,7 @@ class InferencePipelinePointMap(InferencePipeline):
         image = self.merge_image_and_mask(image, mask)
         with self.device: 
             pointmap_dict = self.compute_pointmap(image, pointmap)
+            self._offload_depth_model_if_low_vram()
             pointmap = pointmap_dict["pointmap"]
             pts = type(self)._down_sample_img(pointmap)
             pts_colors = type(self)._down_sample_img(pointmap_dict["pts_color"])

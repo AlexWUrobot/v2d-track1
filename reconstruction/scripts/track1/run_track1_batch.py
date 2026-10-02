@@ -186,10 +186,21 @@ def object_mesh(ep: dict, d: dict, log: list) -> Path:
     step(log, "moge_ref_depth", (obj_dir / "depth.png").exists(), lambda: run_image_to_depth(
         image_path=str(frame), depth_path=str(obj_dir / "depth.png"), intrinsics_path=str(obj_dir / "intrinsics.json"),
         weights_path=str(WEIGHTS / "moge")))
-    step(log, "sam3d", (obj_dir / "sam3d.glb").exists(), lambda: run_image_to_mesh(
-        image_path=str(frame), mask_path=str(mask), mesh_path=str(obj_dir / "sam3d.glb"),
-        transform_path=str(obj_dir / "sam3d_transform.json"), intrinsics_path=str(obj_dir / "sam3d_intrinsics.json"),
-        weights_dir=str(WEIGHTS / "sam3d"), with_layout_postprocess=True))
+    def sam3d() -> None:
+        # SAM3D peaks within ~1 GB of a 16 GB GPU; a transient desktop/GPU user can tip it over, so retry once
+        for attempt in (1, 2):
+            try:
+                return run_image_to_mesh(
+                    image_path=str(frame), mask_path=str(mask), mesh_path=str(obj_dir / "sam3d.glb"),
+                    transform_path=str(obj_dir / "sam3d_transform.json"), intrinsics_path=str(obj_dir / "sam3d_intrinsics.json"),
+                    weights_dir=str(WEIGHTS / "sam3d"), with_layout_postprocess=True)
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    raise
+                print("    sam3d failed; retrying once in 30 s", flush=True)
+                (obj_dir / "sam3d.glb").unlink(missing_ok=True)
+                time.sleep(30)
+    step(log, "sam3d", (obj_dir / "sam3d.glb").exists(), sam3d)
     step(log, "mesh_simplify", (obj_dir / "simplified.glb").exists(), lambda: run_mesh_simplify(
         input_mesh_path=str(obj_dir / "sam3d.glb"), output_mesh_path=str(obj_dir / "simplified.glb"), factor=0.5))
     step(log, "mesh_align_depth", (obj_dir / "scale_transform.json").exists(), lambda: run_mesh_align_depth(
