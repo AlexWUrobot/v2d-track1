@@ -39,6 +39,8 @@ from lib_mhr.rotations import rot6d_to_rotmat
 from sam_3d_body.models.modules.mhr_utils import compact_cont_to_model_params_body
 
 FLIP = (1.0, -1.0, -1.0)
+# facebookresearch/MHR v1.0.1 assets/mhr_model.pt, the lod1 model the Track 1 ground truth was generated with
+MHR_LOD1_SHA256 = "352e271a6c42729c68554ceaea0c955e866970160c31e35506d782dc0f7377bc"
 
 
 def cari4d_model_params(head, pr: dict, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -211,6 +213,9 @@ def main() -> None:
     ap.add_argument("--refined", type=Path, required=True)
     ap.add_argument("--aligned_mesh", type=Path, required=True, help="CARI4D export object_mesh/output_aligned.glb")
     ap.add_argument("--mhr_assets", type=Path, required=True, help="CARI4D weights sam3d_body directory")
+    ap.add_argument("--mhr_model", type=Path, required=True,
+                    help="Meta's Apache-2.0 MHR lod1 TorchScript (facebookresearch/MHR v1.0.1 assets/mhr_model.pt), "
+                         "as the submission kit requires; not the copy bundled with SAM 3D Body")
     ap.add_argument("--episode", type=int, required=True)
     ap.add_argument("--out_dir", type=Path, required=True)
     ap.add_argument("--object_rotation", choices=["foundationpose", "cari4d"], default="foundationpose",
@@ -234,7 +239,11 @@ def main() -> None:
         raise SystemExit(f"refined.pth frames are not 0..T-1 video frames: {frames[:5]}...")
     print(f"episode {args.episode}: {len(frames)} frames from {args.refined}")
 
-    backend = MHRParametricBackend(mhr_assets_root=args.mhr_assets, device=str(device))
+    import hashlib
+    digest = hashlib.sha256(args.mhr_model.read_bytes()).hexdigest()
+    if digest != MHR_LOD1_SHA256:
+        raise SystemExit(f"{args.mhr_model} is not the MHR lod1 model the Track 1 reference uses (sha256 {digest})")
+    backend = MHRParametricBackend(mhr_assets_root=args.mhr_assets, mhr_model_path=args.mhr_model, device=str(device))
     head = backend._ensure_head(device)
     with torch.no_grad():
         model_params, shape = cari4d_model_params(head, pr, device)
@@ -243,7 +252,7 @@ def main() -> None:
         pose = mp[:, :136]
         cari4d_verts = backend.vertices_only({k: torch.as_tensor(v, device=device) for k, v in pr.items()
                                               if k.startswith("mhr_")}).cpu().double().numpy()
-        mhr = torch.jit.load(str(backend.mhr_model_path), map_location=device).eval()
+        mhr = torch.jit.load(str(args.mhr_model), map_location=device).eval()
         flip = torch.tensor(FLIP, device=device, dtype=torch.float32)
 
         def decode(pose_: np.ndarray, scales_: np.ndarray, shape_: np.ndarray) -> np.ndarray:
