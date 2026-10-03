@@ -5,7 +5,9 @@ The mesh is scaled once from single-frame MoGe depth, which can be far off for a
 On frames where FoundationPose's silhouette matches the object mask (IoU >= 0.5), compare the median aligned
 depth inside the visible object mask with the median depth of the mesh's camera-facing surface at the tracked
 pose. A mesh that is k times too large is placed about k times too far away, so the median ratio over frames is
-the scale correction (1.0 = consistent).
+the scale correction (1.0 = consistent). Only frames where the object mask is solid (fills at least MIN_FILL of
+its bounding box) count: the depth inside a thin outline such as a hula hoop mixes in the floor behind it
+(hoop masks fill 0.20-0.25 of their box and read 1.26 there; pan, iron, roller and block masks fill 0.69-0.84).
 
     python scripts/track1/object_scale_check.py --episode_dir data/track1/ep014 --out scale.json
 """
@@ -25,6 +27,8 @@ import trimesh
 
 sys.path.insert(0, "/workspace/v2d_cari4d/lib/cari4d")
 from prep.mhr_depth_h5 import decode_depth_png_uint16  # noqa: E402
+
+MIN_FILL = 0.5
 
 
 def main() -> None:
@@ -52,6 +56,9 @@ def main() -> None:
         depth = decode_depth_png_uint16(np.asarray(depth_frames[i])).astype(np.float32) / 1000.0
         obj = cv2.imread(str(args.episode_dir / "sam2_masks" / "1" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
         person = cv2.imread(str(args.episode_dir / "sam2_masks" / "0" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
+        ys, xs = np.nonzero(obj)
+        if len(xs) == 0 or obj.sum() / ((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)) < MIN_FILL:
+            continue   # thin outline: depth inside the mask is mostly background
         visible = obj & ~person
         if depth.shape != visible.shape:
             visible = cv2.resize(visible.astype(np.uint8), depth.shape[::-1], interpolation=cv2.INTER_NEAREST) > 0
