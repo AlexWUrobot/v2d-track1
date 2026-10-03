@@ -270,6 +270,80 @@ def stabilise_object(R: np.ndarray, t: np.ndarray, gap: np.ndarray, visible: np.
                   f"untouched-and-static {held_static} frames held still")
 
 
+def silhouette_iou(points: np.ndarray, R: np.ndarray, t: np.ndarray, K: np.ndarray, mask: np.ndarray,
+                   human: np.ndarray | None = None) -> float:
+    """IoU of projected surface points (dilated) with the object mask, ignoring pixels the person covers."""
+    import cv2
+    uv = (points @ R.T + t) @ K.T
+    uv = np.round(uv[:, :2] / uv[:, 2:3]).astype(int)
+    h, w = mask.shape
+    ok = (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+    sil = np.zeros((h, w), np.uint8)
+    sil[uv[ok, 1], uv[ok, 0]] = 1
+    sil = cv2.dilate(sil, np.ones((5, 5), np.uint8)).astype(bool)
+    if human is not None:
+        sil &= ~human
+    return float((sil & mask).sum() / max((sil | mask).sum(), 1))
+
+
+FLIP_TASK_WORDS = ("flip", "upside", "turn over", "turn it over")
+
+
+def restore_resting_side(mesh, R: np.ndarray, t: np.ndarray, gap: np.ndarray, K: np.ndarray, masks: Path,
+                         task_text: str, *, contact_m: float = 0.05, contact_pad: int = 5, min_rest: int = 10,
+                         upside_down: float = -0.7, silhouette_tolerance: float = 0.95) -> tuple[np.ndarray, np.ndarray, str]:
+    """Undo a tracking flip that leaves an object upside down after it is put back down.
+
+    Trackers can follow an object over while it is handled but not back (V2D Track 1 episode 13: a pan tilted for
+    wiping ends face down). When the final untouched rest has the object's initial up direction pointing down
+    (camera up as gravity), the task does not ask for a flip, and a 180-degree turn about one of the object's box
+    axes restores the up direction while fitting the object mask at least ``silhouette_tolerance`` as well, apply
+    that turn from the last frame the object went upside down. The image must not contradict it.
+    """
+    import cv2
+    if any(word in task_text.lower() for word in FLIP_TASK_WORDS):
+        return R, t, "task asks for a flip; left as tracked"
+    T = len(R)
+    contact = np.convolve((gap < contact_m).astype(int), np.ones(2 * contact_pad + 1, int), "same") > 0
+    runs = _runs(~contact)
+    if not runs or runs[-1][1] != T or runs[-1][1] - runs[-1][0] < min_rest:
+        return R, t, "no final untouched rest"
+    rest = np.arange(*runs[-1])
+    up = np.array([0.0, -1.0, 0.0])                          # camera y points down
+    u = R[min(3, T - 1)].T @ up                               # object-frame direction that is up at the start
+    agree = np.einsum("tij,j->ti", R, u) @ up
+    if agree[rest].mean() >= upside_down:
+        return R, t, f"rest orientation consistent with the start (up agreement {agree[rest].mean():+.2f})"
+    to_box, _ = trimesh.bounds.oriented_bounds(mesh)
+    axes, c = to_box[:3, :3], np.linalg.inv(to_box)[:3, 3]
+    flips = [axes.T @ np.diag(d) @ axes for d in ([1, -1, -1], [-1, 1, -1], [-1, -1, 1])]
+    best = max(flips, key=lambda F: np.mean([(R[i] @ F @ u) @ up for i in rest]))
+    points = np.asarray(trimesh.sample.sample_surface_even(mesh, 12000, seed=0)[0])
+    pose = lambda i, F: (R[i] @ F, t[i] + R[i] @ (c - F @ c))
+    now, flipped = [], []
+    for i in rest[:: max(1, len(rest) // 12)]:
+        mo = cv2.imread(str(masks / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE)
+        if mo is None or (mo > 0).sum() < 150:
+            continue
+        mo = mo > 0
+        human_path = masks.parent / "0" / f"{i:06d}.png"
+        mh = cv2.imread(str(human_path), cv2.IMREAD_GRAYSCALE) > 0 if human_path.exists() else None
+        now.append(silhouette_iou(points, R[i], t[i], K[i], mo, mh))
+        flipped.append(silhouette_iou(points, *pose(i, best), K[i], mo, mh))
+    if not now:
+        return R, t, "upside down at rest but no visible evidence; left as tracked"
+    iou_now, iou_flip = float(np.mean(now)), float(np.mean(flipped))
+    if iou_flip < silhouette_tolerance * iou_now:
+        return R, t, f"upside down at rest but the image prefers it (IoU {iou_now:.2f} vs flipped {iou_flip:.2f}); left as tracked"
+    went_down = [i for i in range(1, rest[0] + 1) if agree[i - 1] >= 0 > agree[i]]
+    start = went_down[-1] if went_down else rest[0]
+    R, t = R.copy(), t.copy()
+    for i in range(start, T):
+        R[i], t[i] = pose(i, best)
+    return R, t, (f"turned upright from frame {start} (up agreement at rest {agree[rest].mean():+.2f}; "
+                  f"mask IoU {iou_now:.2f} -> {iou_flip:.2f})")
+
+
 def episode_constant(values: np.ndarray, name: str, tol: float) -> np.ndarray:
     spread = float(np.abs(values - values[0]).max())
     print(f"  {name}: max per-frame deviation {spread:.2e}")
@@ -291,6 +365,8 @@ def main() -> None:
     ap.add_argument("--object_rotation", choices=["cari4d", "foundationpose"], default="cari4d",
                     help="CARI4D's refined rotation (default: its object silhouette matches the video as well or better "
                          "on 24 of 30 Track 1 episodes, e.g. iron IoU 0.71 vs 0.66) or FoundationPose's tracked one")
+    ap.add_argument("--task_text", default="", help="the episode's task description (from the dataset); a task that asks "
+                                                     "for a flip keeps an upside-down final rest as tracked")
     ap.add_argument("--no_stabilise", dest="stabilise", action="store_false",
                     help="skip the occlusion / untouched-object priors (see stabilise_object)")
     ap.add_argument("--smooth_sigma", type=float, default=2.0, help="temporal Gaussian sigma in frames; 0 disables")
@@ -398,6 +474,11 @@ def main() -> None:
                                                            check, apply=slice(a, b), previous=R_raw[a - 1] if a > 0 else None)
             print(f"  symmetry (frames {a}-{b - 1}): {note}")
     surface = np.asarray(mesh.sample(1000))
+    if args.object_masks:
+        raw_gap = body_object_gap(scorer_verts[:, ::4], R_raw, t_raw, surface)
+        R_raw, t_raw, note = restore_resting_side(mesh, R_raw, t_raw, raw_gap, np.asarray(d["observations"]["K_full"], np.float64),
+                                                  args.object_masks, args.task_text)
+        print(f"  resting side: {note}")
     if args.stabilise:
         visible = None
         if args.fp_pkl and args.fp_pkl.exists():

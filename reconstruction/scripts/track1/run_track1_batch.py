@@ -2,10 +2,8 @@
 
 Run from reconstruction/ with the host venv active. Two phases:
 
-    # 1. Detect the person and the object on a reference frame of every episode (~10 min) and write
-    #    data/track1/detections.json plus a contact sheet to review. Fix bad picks in
-    #    data/track1/overrides.json, e.g. {"16": {"object_index": 1}} or {"5": {"ref_frame": 60}},
-    #    then re-run detect (cached detections are reused; only overridden picks change).
+    # 1. Detect the person and the object on a reference frame of every episode, fully automatically, and write
+    #    data/track1/detections.json plus a contact sheet to review (no per-episode manual input).
     python scripts/track1/run_track1_batch.py detect --dataset /path/to/track_1
 
     # 2. Reconstruct every episode (resumable: finished steps are skipped).
@@ -32,6 +30,7 @@ from PIL import Image, ImageDraw
 
 from v2d.cari4d.docker.run_inference import run_inference
 from v2d.cari4d.docker.run_pack_masks import run_pack_masks
+from v2d.grounding_dino.docker.run_image_list_to_object_bboxes import run_image_list_to_object_bboxes
 from v2d.grounding_dino.docker.run_image_to_object_bboxes import run_image_to_object_bboxes
 from v2d.mesh.docker.run_mesh_align_depth import run_mesh_align_depth
 from v2d.mesh.docker.run_mesh_simplify import run_mesh_simplify
@@ -45,6 +44,14 @@ WEIGHTS = Path("data/weights")
 SUBMISSION = WORK / "submission_episodes"
 CANDIDATE_REF_FRAMES = (0, 15, 30, 60, 90, 120, 180, 240)
 SUBMISSION_FACE_BUDGET = 4000  # the kit pads/decimates to 4096 faces; track with what gets scored
+OBJECT_BOX_THRESHOLD = 0.2      # low, so the target is among the candidates; the selection below does the rest
+PERSON_TRACK_FRAMES = 12        # frames over the episode used to follow the subject
+MAX_OBJECT_AREA = 0.2           # a manipulated object never fills a fifth of the frame (curtains, background desks)
+REACH_MIN = 0.3                 # the subject's box must cover this much of a candidate on some frame
+MOTION_CANDIDATES = 6           # candidates tracked with SAM2 to find the one that moves
+MOTION_STRIDE = 3               # track on every 3rd frame at half resolution (fast; motion is all we need)
+MOTION_MIN = 0.03               # a candidate "moves" when its mask centre travels 3% of the frame height
+SCALE_TOLERANCE = 0.10          # rescale an object mesh when depth says it is >10% off (black pan: 0.65)
 REFINE_WINDOW = 360  # frames per refinement window; 360 fit in 16 GB with ~6 GB to spare (episode 16)
 
 
@@ -57,7 +64,7 @@ def load_episodes(dataset: Path) -> list[dict]:
         video = dataset / info["video_path"].format(episode_chunk=e["episode_index"] // info["chunks_size"],
                                                      video_key=m["video_key"], episode_index=e["episode_index"])
         episodes.append({"index": e["episode_index"], "length": e["length"], "object": m["object"],
-                         "prompt": m["object_prompt"], "video": video})
+                         "prompt": m["object_prompt"], "video": video, "task": (e.get("tasks") or [""])[0]})
     return sorted(episodes, key=lambda e: e["index"])
 
 
@@ -82,57 +89,240 @@ def extract_frame(video: Path, frame: int, out: Path) -> Path:
     return out
 
 
-def detect_boxes(image: Path, prompt: str, out: Path) -> list[dict]:
+def detect_boxes(image: Path, prompt: str, out: Path, box_threshold: float = 0.35) -> list[dict]:
     if not out.exists():
         run_image_to_object_bboxes(image_path=str(image), output_path=str(out), prompt=prompt,
-                                   model_dir=str(WEIGHTS / "grounding_dino"))
-    return sorted(json.loads(out.read_text()), key=lambda d: -d["confidence"])
+                                   model_dir=str(WEIGHTS / "grounding_dino"), box_threshold=box_threshold)
+    return sorted(json.loads(out.read_text()), key=lambda d: -d.get("confidence", 0.0))
 
 
 def box_area(b: dict) -> float:
     return max(0.0, b["x1"] - b["x0"]) * max(0.0, b["y1"] - b["y0"])
 
 
+def box_intersection(a: dict, b: dict) -> float:
+    return box_area({"x0": max(a["x0"], b["x0"]), "y0": max(a["y0"], b["y0"]),
+                     "x1": min(a["x1"], b["x1"]), "y1": min(a["y1"], b["y1"])})
+
+
+def box_iou(a: dict, b: dict) -> float:
+    inter = box_intersection(a, b)
+    return inter / max(box_area(a) + box_area(b) - inter, 1e-9)
+
+
+def box_gap(a: dict, b: dict) -> float:
+    """Distance between two boxes in pixels (0 when they overlap)."""
+    dx = max(a["x0"] - b["x1"], b["x0"] - a["x1"], 0.0)
+    dy = max(a["y0"] - b["y1"], b["y0"] - a["y1"], 0.0)
+    return float(np.hypot(dx, dy))
+
+
+def person_tracks(ep: dict, video: Path) -> dict[int, list[dict]]:
+    """All person boxes on PERSON_TRACK_FRAMES frames spread over the episode (cached)."""
+    frames = sorted(set(np.linspace(0, ep["length"] - 1, PERSON_TRACK_FRAMES).astype(int).tolist()))
+    folder = ep_dir(ep) / "track_frames"
+    for f in frames:
+        extract_frame(video, f, folder / f"{f:06d}.png")
+    out = ep_dir(ep) / "gdino_person_track.json"
+    if not out.exists():
+        run_image_list_to_object_bboxes(image_dir=str(folder), output_path=str(out), prompt="person",
+                                        model_dir=str(WEIGHTS / "grounding_dino"))
+    return {int(stem): [d["box"] for d in boxes] for stem, boxes in json.loads(out.read_text()).items()}
+
+
+def box_centre(b: dict) -> np.ndarray:
+    return np.array([(b["x0"] + b["x1"]) / 2, (b["y0"] + b["y1"]) / 2])
+
+
+def choose_subject(start_boxes: list[dict], tracks: dict[int, list[dict]], image_height: float) -> tuple[dict, dict[int, dict]]:
+    """The person who moves: follow each start box frame to frame (nearest centre) and keep the one with the most
+    travel plus apparent height. Bystanders, seated people and a camera operator barely move."""
+    best, best_path, best_score = None, {}, -1.0
+    for start in start_boxes:
+        path, cur, travel = {}, start, 0.0
+        for f in sorted(tracks):
+            if not tracks[f]:
+                continue
+            nxt = min(tracks[f], key=lambda b: np.linalg.norm(box_centre(b) - box_centre(cur)))
+            travel += np.linalg.norm(box_centre(nxt) - box_centre(cur)) / image_height
+            path[f], cur = nxt, nxt
+        # travel in image heights, plus apparent height: the subject moves and is usually the nearest person
+        score = travel + (start["y1"] - start["y0"]) / image_height
+        if score > best_score:
+            best, best_path, best_score = start, path, score
+    return best, best_path
+
+
+def crop_detections(image: Path, region: dict, prompts: list[str], out_prefix: Path) -> list[dict]:
+    """Run the detector on an enlarged crop of ``region`` so small objects become detectable; boxes in full-frame
+    coordinates."""
+    img = Image.open(image)
+    x0, y0 = max(0, int(region["x0"])), max(0, int(region["y0"]))
+    x1, y1 = min(img.width, int(region["x1"])), min(img.height, int(region["y1"]))
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        return []
+    zoom = min(3.0, 1024 / max(x1 - x0, y1 - y0))
+    crop_path = out_prefix.with_name(out_prefix.name + "_crop.png")
+    if not crop_path.exists():
+        img.crop((x0, y0, x1, y1)).resize((round((x1 - x0) * zoom), round((y1 - y0) * zoom))).save(crop_path)
+    found = []
+    for k, prompt in enumerate(prompts):
+        for c in detect_boxes(crop_path, prompt, out_prefix.with_name(f"{out_prefix.name}_crop{k}.json"), OBJECT_BOX_THRESHOLD):
+            b = c["box"]
+            cw, ch = (x1 - x0) * zoom, (y1 - y0) * zoom
+            if b["x0"] <= 2 or b["y0"] <= 2 or b["x1"] >= cw - 2 or b["y1"] >= ch - 2:
+                continue   # touches the crop border: likely a truncated object
+            found.append({**c, "prompt": prompt, "zoomed": True,
+                          "box": {"x0": x0 + b["x0"] / zoom, "y0": y0 + b["y0"] / zoom,
+                                  "x1": x0 + b["x1"] / zoom, "y1": y0 + b["y1"] / zoom}})
+    return found
+
+
+def motion_scores(ep: dict, video: Path, frame: int, candidates: list[dict], tag: str) -> list[float]:
+    """How far each candidate moves over the episode, as a fraction of the frame height.
+
+    Absolute, not relative to the candidate's size: a box on an object's handle and one on the whole object move
+    the same distance (a size-relative score let small part boxes win).
+
+    All candidates are tracked together with SAM2 on a reduced copy of the video (every MOTION_STRIDE-th frame,
+    half resolution) starting at ``frame``; the score is the 90th percentile over time of the mask centre's
+    distance from where it started. The manipulated object moves; furniture and tripods in the background do not.
+    """
+    import cv2
+    height = None
+    folder = ep_dir(ep) / "motion_check" / tag
+    small = folder / "reduced.mp4"
+    if not small.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-noautorotate", "-i", str(video), "-vf",
+                        f"select=not(mod(n\\,{MOTION_STRIDE})),scale=iw/2:-2", "-vsync", "vfr", str(small)], check=True)
+    start = frame // MOTION_STRIDE
+    prompts = folder / "prompts.json"
+    prompts.write_text(json.dumps({"prompts": [
+        {"frame_index": start, "object_id": i, "role": "object", "points": [], "point_labels": [],
+         "box": {k: v / 2 for k, v in c["box"].items()}} for i, c in enumerate(candidates)]}))
+    masks = folder / "masks"
+    if not (masks / str(len(candidates) - 1)).exists():
+        run_video_to_masks(video_path=str(small), prompts_path=str(prompts), masks_dir=str(masks),
+                           weights_dir=str(WEIGHTS / "sam2"))
+    scores = []
+    for i, c in enumerate(candidates):
+        centres = []
+        for f in sorted((masks / str(i)).glob("*.png")):
+            m = cv2.imread(str(f), cv2.IMREAD_GRAYSCALE) > 0
+            height = m.shape[0]
+            if m.sum() >= 20:
+                ys, xs = np.nonzero(m)
+                centres.append((int(f.stem), xs.mean(), ys.mean()))
+        if len(centres) < 3:
+            scores.append(0.0)
+            continue
+        centres.sort()
+        ref = min(centres, key=lambda c: abs(c[0] - start))
+        dist = [np.hypot(x - ref[1], y - ref[2]) / height for _, x, y in centres]
+        scores.append(float(np.percentile(dist, 90)))
+    return scores
+
+
+def choose_object(candidates: list[dict], subject: dict, path: dict[int, dict], image_area: float) -> tuple[int, list[dict]]:
+    """Index of the object the subject interacts with, and every candidate's score.
+
+    Rejected: boxes larger than MAX_OBJECT_AREA of the frame or that are the subject (IoU > 0.5). A candidate is
+    reached when the subject's (slightly enlarged) box covers at least REACH_MIN of it on some tracked frame;
+    reached candidates rank by detector confidence + 0.5 * reach (part boxes come with low confidence).
+    """
+    scored = []
+    for c in candidates:
+        b = c["box"]
+        area = box_area(b)
+        if area <= 0 or area > MAX_OBJECT_AREA * image_area or box_iou(b, subject) > 0.5:
+            scored.append({**c, "score": -1.0})
+            continue
+        reach = 0.0
+        for s in path.values():
+            h = s["y1"] - s["y0"]
+            grown = {"x0": s["x0"] - 0.1 * h, "y0": s["y0"], "x1": s["x1"] + 0.1 * h, "y1": s["y1"]}
+            reach = max(reach, box_intersection(b, grown) / area)
+        reached = reach >= REACH_MIN
+        scored.append({**c, "reach": round(reach, 3),
+                       "score": round(c.get("confidence", 0.0) + (0.5 * reach + 1.0 if reached else 0.0), 4)})
+    best = int(np.argmax([c["score"] for c in scored])) if scored else -1
+    return (best if best >= 0 and scored[best]["score"] >= 1.0 else -1), scored
+
+
 # --- phase 1: detect ------------------------------------------------------------------------------
 
 
-def detect(episodes: list[dict]) -> dict:
-    overrides = json.loads((WORK / "overrides.json").read_text()) if (WORK / "overrides.json").exists() else {}
+def detect(episodes: list[dict], out_name: str = "detections.json") -> dict:
+    """Automatic person + object boxes on a reference frame of every episode; no per-episode manual input."""
     detections = {}
     for ep in episodes:
-        o = overrides.get(str(ep["index"]), {})
-        frames = [o["ref_frame"]] if "ref_frame" in o else [f for f in CANDIDATE_REF_FRAMES if f < ep["length"]]
         video = ep_video(ep)
-        for frame in frames:
+        tracks = person_tracks(ep, video)
+        name = ep["object"].replace("_", " ")
+        prompts = list(dict.fromkeys([ep["prompt"], name, name.split()[-1]]))   # description, name, category word
+        chosen = None
+        for frame in [f for f in CANDIDATE_REF_FRAMES if f < ep["length"]]:
             image = extract_frame(video, frame, ep_dir(ep) / "frames" / f"{frame:06d}.png")
             humans = detect_boxes(image, "person", ep_dir(ep) / f"gdino_human_{frame:06d}.json")
-            objects = detect_boxes(image, ep["prompt"], ep_dir(ep) / f"gdino_object_{frame:06d}.json")
-            if (humans or "human_box" in o) and (objects or "object_box" in o):
+            if not humans:
+                continue
+            w, h = Image.open(image).size
+            subject, path = choose_subject([d["box"] for d in humans], tracks, h)
+            candidates = []
+            for k, prompt in enumerate(prompts):
+                for c in detect_boxes(image, prompt, ep_dir(ep) / f"gdino_auto_object{k}_{frame:06d}.json", OBJECT_BOX_THRESHOLD):
+                    candidates.append({**c, "prompt": prompt})
+            # zoom into everywhere the subject goes: small objects (an iron on a table) are missed full-frame
+            boxes = [subject, *path.values()]
+            hmax = max(b["y1"] - b["y0"] for b in boxes)
+            region = {"x0": min(b["x0"] for b in boxes) - 0.3 * hmax, "y0": min(b["y0"] for b in boxes),
+                      "x1": max(b["x1"] for b in boxes) + 0.3 * hmax, "y1": max(b["y1"] for b in boxes)}
+            candidates += crop_detections(image, region, prompts, ep_dir(ep) / f"gdino_auto_{frame:06d}")
+            unique = []
+            for c in sorted(candidates, key=lambda c: -c.get("confidence", 0.0)):
+                if all(box_iou(c["box"], u["box"]) < 0.7 for u in unique):
+                    unique.append(c)
+            best, scored = choose_object(unique, subject, path, w * h)
+            if best >= 0:
+                # among the plausible candidates, the object the person manipulates is the one that moves
+                pool = sorted([i for i, c in enumerate(scored) if c["score"] >= 0],
+                              key=lambda i: -(scored[i].get("confidence", 0.0) + 0.3 * min(scored[i].get("reach", 0.0), 1.0)))
+                pool = pool[:MOTION_CANDIDATES]
+                motion = motion_scores(ep, video, frame, [scored[i] for i in pool], f"f{frame:06d}")
+                for i, m in zip(pool, motion):
+                    scored[i]["motion"] = round(m, 3)
+                movers = [i for i, m in zip(pool, motion) if m >= MOTION_MIN]
+                if movers:   # the most confident detection among the candidates that move (whole object, not a part)
+                    best = max(movers, key=lambda i: scored[i].get("confidence", 0.0))
+                chosen = (frame, subject, path, best, scored)
                 break
-        else:
-            print(f"episode {ep['index']}: no frame with both a person and '{ep['object']}' -- set ref_frame or "
-                  f"human_box/object_box in overrides.json")
+        if chosen is None:
+            print(f"episode {ep['index']}: no usable person/object pair on any candidate frame")
             detections[str(ep["index"])] = None
             continue
-        k = int(o.get("object_index", 0))
-        human_box = o.get("human_box") or humans[0]["box"]
-        object_box = o.get("object_box") or objects[k]["box"]
-        detections[str(ep["index"])] = {"ref_frame": frame, "object": ep["object"], "human_box": human_box,
-                                        "object_box": object_box, "object_index": -1 if "object_box" in o else k,
-                                        "object_candidates": objects, "overridden": bool(o)}
-        person = "manual box" if "human_box" in o else "{:.2f}".format(humans[0]["confidence"])
-        chosen = "manual box" if "object_box" in o else "#{} of {} ({:.2f})".format(k, len(objects), objects[k]["confidence"])
-        print(f"episode {ep['index']:2d}: ref frame {frame}, person {person}, object {chosen}")
-    # one mesh per object, from the episode where its box is largest
+        frame, subject, path, best, scored = chosen
+        detections[str(ep["index"])] = {"ref_frame": frame, "object": ep["object"], "human_box": subject,
+                                        "object_box": scored[best]["box"], "object_index": best,
+                                        "object_candidates": scored, "subject_path": {str(k): v for k, v in path.items()}}
+        c = scored[best]
+        print(f"episode {ep['index']:2d}: ref frame {frame}, object #{best} of {len(scored)} (conf {c.get('confidence', 0):.2f}, "
+              f"reach {c.get('reach', 0):.2f}, motion {c.get('motion', float('nan')):.2f}"
+              f"{', zoomed' if c.get('zoomed') else ''}, '{c['prompt'][:30]}')")
+    # one mesh per object, from the episode where its box is largest among those where the chosen object clearly
+    # moves (a wrong pick is usually static background), falling back to all episodes of that object
+    def clear_mover(d: dict) -> bool:
+        return d["object_candidates"][d["object_index"]].get("motion", 0.0) >= 0.05
     sources = {}
-    for i, d in detections.items():
-        if d and (d["object"] not in sources or box_area(d["object_box"]) > box_area(detections[sources[d["object"]]]["object_box"])):
-            sources[d["object"]] = i
+    for obj in {d["object"] for d in detections.values() if d}:
+        eps = [i for i, d in detections.items() if d and d["object"] == obj]
+        pool = [i for i in eps if clear_mover(detections[i])] or eps
+        sources[obj] = max(pool, key=lambda i: box_area(detections[i]["object_box"]))
     for i, d in detections.items():
         if d:
             d["mesh_source"] = sources[d["object"]] == i
-    (WORK / "detections.json").write_text(json.dumps(detections, indent=1))
-    contact_sheet(episodes, detections, WORK / "detections_contact_sheet.jpg")
+    (WORK / out_name).write_text(json.dumps(detections, indent=1))
+    contact_sheet(episodes, detections, WORK / out_name.replace(".json", "_contact_sheet.jpg"))
     return detections
 
 
@@ -215,6 +405,37 @@ def object_mesh(ep: dict, d: dict, log: list) -> Path:
     return final
 
 
+def check_mesh_scale(ep: dict, mesh: Path, log: list, rerun) -> None:
+    """Fix the object mesh's metric scale once, from its mesh-source episode, before other episodes use it.
+
+    scripts/track1/object_scale_check.py compares CARI4D's person-scaled depth with the tracked mesh surface;
+    a ratio off by more than SCALE_TOLERANCE rescales the mesh (original kept) and reruns this episode's CARI4D.
+    """
+    report = mesh.parent / "scale_check.json"
+    if report.exists():
+        return
+    W = ep_dir(ep)
+    measured = W / "scale_check_measured.json"
+    step(log, "scale_check", measured.exists(), lambda: subprocess.run([
+        "docker", "run", "--rm", "--user", "{}:{}".format(*_ids()), "-e", "HOME=/tmp", "-v", f"{Path.cwd()}:/r", "-w", "/r",
+        "v2d_cari4d", "python", "scripts/track1/object_scale_check.py", "--episode_dir", str(W), "--out", str(measured)],
+        check=True))
+    result = json.loads(measured.read_text())
+    ratio = result["ratio"]
+    applied = ratio is not None and result["frames"] >= 10 and abs(ratio - 1.0) > SCALE_TOLERANCE
+    if applied:
+        original = mesh.with_name(mesh.stem + "_before_scale_check.glb")
+        shutil.copyfile(mesh, original)
+        subprocess.run(["docker", "run", "--rm", "--user", "{}:{}".format(*_ids()), "-v", f"{Path.cwd()}:/r", "-w", "/r",
+                        "v2d_cari4d", "python", "-c",
+                        f"import trimesh; s=trimesh.load('{original}'); s.apply_scale({ratio}); s.export('{mesh}')"],
+                       check=True)
+        shutil.move(str(W / "cari4d"), str(W / "cari4d_before_scale_check"))
+        print(f"    mesh scale off by {ratio:.2f}: rescaled {mesh.parent.name} and rerunning CARI4D", flush=True)
+        step(log, "cari4d_rescaled", False, rerun)
+    report.write_text(json.dumps({**result, "source_episode": ep["index"], "applied": bool(applied)}, indent=1))
+
+
 def run_episode(ep: dict, d: dict) -> list:
     log = []
     W, seq = ep_dir(ep), f"episode_{ep['index']:06d}"
@@ -237,12 +458,15 @@ def run_episode(ep: dict, d: dict) -> list:
     elif not mesh.exists():
         raise RuntimeError(f"object mesh for {ep['object']} not built yet (its mesh-source episode failed or has not run)")
     refined = W / "cari4d" / seq / "inference" / "refined.pth"
-    step(log, "cari4d", refined.exists(), lambda: run_inference(
+    cari4d = lambda: run_inference(
         video_path=str(video), mask_h5_path=str(h5), object_mesh_path=str(mesh), weights_path=str(WEIGHTS / "cari4d"),
         output_dir=str(W / "cari4d"), download_models=False, expected_frames=ep["length"],
         # full-clip refinement (batch 0) runs out of 16 GB beyond ~400 frames: optimise contiguous windows instead,
         # with steps scaled so every frame gets about the 300 full-clip updates
-        postopt_batch_size=REFINE_WINDOW, postopt_num_steps=max(300, round(300 * ep["length"] / REFINE_WINDOW))))
+        postopt_batch_size=REFINE_WINDOW, postopt_num_steps=max(300, round(300 * ep["length"] / REFINE_WINDOW)))
+    step(log, "cari4d", refined.exists(), cari4d)
+    if d["mesh_source"]:
+        check_mesh_scale(ep, mesh, log, rerun=cari4d)
     out_npz = SUBMISSION / f"{seq}.npz"
     step(log, "convert", out_npz.exists(), lambda: subprocess.run([
         "docker", "run", "--rm", "--runtime=nvidia", "--gpus", "all", "--user", "{}:{}".format(*_ids()), "-e", "HOME=/tmp",
@@ -250,7 +474,7 @@ def run_episode(ep: dict, d: dict) -> list:
         "--refined", str(refined), "--aligned_mesh", str(W / "cari4d" / seq / "export" / seq / "object_mesh" / "output_aligned.glb"),
         "--mhr_assets", str(WEIGHTS / "cari4d" / "sam3d_body"), "--mhr_model", str(WEIGHTS / "mhr_official" / "mhr_model.pt"), "--episode", str(ep["index"]), "--out_dir", str(SUBMISSION),
         "--video", str(video), "--object_masks", str(masks / "1"), "--preview", str(W / "submission_preview.mp4"),
-        "--fp_pkl", str(W / "cari4d" / seq / "foundationpose" / f"{seq}.pkl")],
+        "--fp_pkl", str(W / "cari4d" / seq / "foundationpose" / f"{seq}.pkl"), "--task_text", ep["task"]],
         check=True))
     return log
 
@@ -260,8 +484,8 @@ def _ids() -> tuple[int, int]:
     return os.getuid(), os.getgid()
 
 
-def run(episodes: list[dict], only: list[int] | None) -> None:
-    detections = json.loads((WORK / "detections.json").read_text())
+def run(episodes: list[dict], only: list[int] | None, detections_name: str = "detections.json") -> None:
+    detections = json.loads((WORK / detections_name).read_text())
     # mesh-source episodes first, so every object has its mesh before its other episodes need it
     todo = [e for e in episodes if only is None or e["index"] in only]
     todo.sort(key=lambda e: (not (detections.get(str(e["index"])) or {}).get("mesh_source", False), e["index"]))
@@ -290,11 +514,12 @@ def main() -> None:
     ap.add_argument("phase", choices=["detect", "run"])
     ap.add_argument("--dataset", type=Path, required=True, help="the downloaded track_1 folder")
     ap.add_argument("--episodes", type=int, nargs="*", help="only these episode indexes")
+    ap.add_argument("--detections", default="detections.json", help="detections file written by detect, read by run")
     args = ap.parse_args()
     episodes = load_episodes(args.dataset)
     if args.episodes:
         episodes = [e for e in episodes if e["index"] in args.episodes] if args.phase == "run" else episodes
-    detect(episodes) if args.phase == "detect" else run(episodes, args.episodes)
+    detect(episodes, args.detections) if args.phase == "detect" else run(episodes, args.episodes, args.detections)
 
 
 if __name__ == "__main__":
