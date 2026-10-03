@@ -51,6 +51,8 @@ REACH_MIN = 0.3                 # the subject's box must cover this much of a ca
 MOTION_CANDIDATES = 6           # candidates tracked with SAM2 to find the one that moves
 MOTION_STRIDE = 3               # track on every 3rd frame at half resolution (fast; motion is all we need)
 MOTION_MIN = 0.03               # a candidate "moves" when its mask centre travels 3% of the frame height
+MOTION_CLEAR = 0.05             # below this the chosen object barely moves: suspect, try the end of the episode
+END_REF_OFFSETS = (0, 30, 60)   # frames before the end tried as reference when nothing moves from the start
 SCALE_TOLERANCE = 0.10          # rescale an object mesh when depth says it is >10% off (black pan: 0.65)
 REFINE_WINDOW = 360  # frames per refinement window; 360 fit in 16 GB with ~6 GB to spare (episode 16)
 
@@ -253,6 +255,44 @@ def choose_object(candidates: list[dict], subject: dict, path: dict[int, dict], 
 # --- phase 1: detect ------------------------------------------------------------------------------
 
 
+def detect_on_frame(ep: dict, video: Path, tracks: dict, prompts: list[str], frame: int):
+    """Subject + chosen object on one reference frame, or None: (frame, subject, path, best, scored)."""
+    image = extract_frame(video, frame, ep_dir(ep) / "frames" / f"{frame:06d}.png")
+    humans = detect_boxes(image, "person", ep_dir(ep) / f"gdino_human_{frame:06d}.json")
+    if not humans:
+        return None
+    w, h = Image.open(image).size
+    subject, path = choose_subject([d["box"] for d in humans], tracks, h)
+    candidates = []
+    for k, prompt in enumerate(prompts):
+        for c in detect_boxes(image, prompt, ep_dir(ep) / f"gdino_auto_object{k}_{frame:06d}.json", OBJECT_BOX_THRESHOLD):
+            candidates.append({**c, "prompt": prompt})
+    # zoom into everywhere the subject goes: small objects (an iron on a table) are missed full-frame
+    boxes = [subject, *path.values()]
+    hmax = max(b["y1"] - b["y0"] for b in boxes)
+    region = {"x0": min(b["x0"] for b in boxes) - 0.3 * hmax, "y0": min(b["y0"] for b in boxes),
+              "x1": max(b["x1"] for b in boxes) + 0.3 * hmax, "y1": max(b["y1"] for b in boxes)}
+    candidates += crop_detections(image, region, prompts, ep_dir(ep) / f"gdino_auto_{frame:06d}")
+    unique = []
+    for c in sorted(candidates, key=lambda c: -c.get("confidence", 0.0)):
+        if all(box_iou(c["box"], u["box"]) < 0.7 for u in unique):
+            unique.append(c)
+    best, scored = choose_object(unique, subject, path, w * h)
+    if best < 0:
+        return None
+    # among the plausible candidates, the object the person manipulates is the one that moves
+    pool = sorted([i for i, c in enumerate(scored) if c["score"] >= 0],
+                  key=lambda i: -(scored[i].get("confidence", 0.0) + 0.3 * min(scored[i].get("reach", 0.0), 1.0)))
+    pool = pool[:MOTION_CANDIDATES]
+    motion = motion_scores(ep, video, frame, [scored[i] for i in pool], f"f{frame:06d}")
+    for i, m in zip(pool, motion):
+        scored[i]["motion"] = round(m, 3)
+    movers = [i for i, m in zip(pool, motion) if m >= MOTION_MIN]
+    if movers:   # the most confident detection among the candidates that move (whole object, not a part)
+        best = max(movers, key=lambda i: scored[i].get("confidence", 0.0))
+    return frame, subject, path, best, scored
+
+
 def detect(episodes: list[dict], out_name: str = "detections.json") -> dict:
     """Automatic person + object boxes on a reference frame of every episode; no per-episode manual input."""
     detections = {}
@@ -263,40 +303,20 @@ def detect(episodes: list[dict], out_name: str = "detections.json") -> dict:
         prompts = list(dict.fromkeys([ep["prompt"], name, name.split()[-1]]))   # description, name, category word
         chosen = None
         for frame in [f for f in CANDIDATE_REF_FRAMES if f < ep["length"]]:
-            image = extract_frame(video, frame, ep_dir(ep) / "frames" / f"{frame:06d}.png")
-            humans = detect_boxes(image, "person", ep_dir(ep) / f"gdino_human_{frame:06d}.json")
-            if not humans:
-                continue
-            w, h = Image.open(image).size
-            subject, path = choose_subject([d["box"] for d in humans], tracks, h)
-            candidates = []
-            for k, prompt in enumerate(prompts):
-                for c in detect_boxes(image, prompt, ep_dir(ep) / f"gdino_auto_object{k}_{frame:06d}.json", OBJECT_BOX_THRESHOLD):
-                    candidates.append({**c, "prompt": prompt})
-            # zoom into everywhere the subject goes: small objects (an iron on a table) are missed full-frame
-            boxes = [subject, *path.values()]
-            hmax = max(b["y1"] - b["y0"] for b in boxes)
-            region = {"x0": min(b["x0"] for b in boxes) - 0.3 * hmax, "y0": min(b["y0"] for b in boxes),
-                      "x1": max(b["x1"] for b in boxes) + 0.3 * hmax, "y1": max(b["y1"] for b in boxes)}
-            candidates += crop_detections(image, region, prompts, ep_dir(ep) / f"gdino_auto_{frame:06d}")
-            unique = []
-            for c in sorted(candidates, key=lambda c: -c.get("confidence", 0.0)):
-                if all(box_iou(c["box"], u["box"]) < 0.7 for u in unique):
-                    unique.append(c)
-            best, scored = choose_object(unique, subject, path, w * h)
-            if best >= 0:
-                # among the plausible candidates, the object the person manipulates is the one that moves
-                pool = sorted([i for i, c in enumerate(scored) if c["score"] >= 0],
-                              key=lambda i: -(scored[i].get("confidence", 0.0) + 0.3 * min(scored[i].get("reach", 0.0), 1.0)))
-                pool = pool[:MOTION_CANDIDATES]
-                motion = motion_scores(ep, video, frame, [scored[i] for i in pool], f"f{frame:06d}")
-                for i, m in zip(pool, motion):
-                    scored[i]["motion"] = round(m, 3)
-                movers = [i for i, m in zip(pool, motion) if m >= MOTION_MIN]
-                if movers:   # the most confident detection among the candidates that move (whole object, not a part)
-                    best = max(movers, key=lambda i: scored[i].get("confidence", 0.0))
-                chosen = (frame, subject, path, best, scored)
+            chosen = detect_on_frame(ep, video, tracks, prompts, frame)
+            if chosen:
                 break
+        moved = lambda ch: ch[4][ch[3]].get("motion", 0.0) if ch else 0.0
+        if moved(chosen) < MOTION_CLEAR:
+            # nothing clearly moves from the start: the object may be unrecognisable there (an upside-down desk)
+            # but ordinary at the end of the task, so detect again near the last frame; SAM2 tracks backwards too
+            for frame in sorted({max(0, ep["length"] - 1 - k) for k in END_REF_OFFSETS}, reverse=True):
+                late = detect_on_frame(ep, video, tracks, prompts, frame)
+                if moved(late) >= MOTION_CLEAR:
+                    print(f"episode {ep['index']}: no clear mover at the start (motion {moved(chosen):.2f}); "
+                          f"using frame {frame} (motion {moved(late):.2f})")
+                    chosen = late
+                    break
         if chosen is None:
             print(f"episode {ep['index']}: no usable person/object pair on any candidate frame")
             detections[str(ep["index"])] = None
@@ -312,7 +332,7 @@ def detect(episodes: list[dict], out_name: str = "detections.json") -> dict:
     # one mesh per object, from the episode where its box is largest among those where the chosen object clearly
     # moves (a wrong pick is usually static background), falling back to all episodes of that object
     def clear_mover(d: dict) -> bool:
-        return d["object_candidates"][d["object_index"]].get("motion", 0.0) >= 0.05
+        return d["object_candidates"][d["object_index"]].get("motion", 0.0) >= MOTION_CLEAR
     sources = {}
     for obj in {d["object"] for d in detections.values() if d}:
         eps = [i for i, d in detections.items() if d and d["object"] == obj]
@@ -517,8 +537,8 @@ def main() -> None:
     ap.add_argument("--detections", default="detections.json", help="detections file written by detect, read by run")
     args = ap.parse_args()
     episodes = load_episodes(args.dataset)
-    if args.episodes:
-        episodes = [e for e in episodes if e["index"] in args.episodes] if args.phase == "run" else episodes
+    if args.episodes:   # detect on a subset writes only those episodes: use a separate --detections file
+        episodes = [e for e in episodes if e["index"] in args.episodes]
     detect(episodes, args.detections) if args.phase == "detect" else run(episodes, args.episodes, args.detections)
 
 
