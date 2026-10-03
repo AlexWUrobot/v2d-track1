@@ -51,7 +51,11 @@ REACH_MIN = 0.3                 # the subject's box must cover this much of a ca
 MOTION_CANDIDATES = 6           # candidates tracked with SAM2 to find the one that moves
 MOTION_STRIDE = 3               # track on every 3rd frame at half resolution (fast; motion is all we need)
 MOTION_MIN = 0.03               # a candidate "moves" when its mask centre travels 3% of the frame height
-MOTION_CLEAR = 0.05             # a mesh source's chosen object must move at least this much
+MOTION_CLEAR = 0.05             # clear motion: below it the choice is suspect (change fallback); mesh sources need it
+CHANGE_THRESHOLD = 40           # per-pixel intensity change (0-255, blurred) counted as "changed"
+CHANGE_MIN_AREA = 0.002         # a changed region smaller than 0.2% of the frame is noise
+CHANGE_MERGE_GAP = 0.08         # changed regions closer than 8% of the frame width are one object (split by a person)
+CHANGE_PIECE_AREA = 0.0002      # smaller pieces (thin legs, edges) may join the largest changed region
 SCALE_TOLERANCE = 0.10          # rescale an object mesh when depth says it is >10% off (black pan: 0.65)
 REFINE_WINDOW = 360  # frames per refinement window; 360 fit in 16 GB with ~6 GB to spare (episode 16)
 
@@ -254,6 +258,52 @@ def choose_object(candidates: list[dict], subject: dict, path: dict[int, dict], 
 # --- phase 1: detect ------------------------------------------------------------------------------
 
 
+def change_candidate(ep: dict, video: Path, region: dict) -> dict | None:
+    """A candidate box from what changes between the first and last frame, people masked out.
+
+    For objects the detector never proposes (an upside-down desk): the manipulated object ends in a different
+    place or pose, the background does not. The largest changed region inside ``region`` (where people go)
+    becomes a candidate; the motion check still has to confirm it moves.
+    """
+    import cv2
+    last = ep["length"] - 1
+    images, people = [], []
+    for f in (0, last):
+        path = extract_frame(video, f, ep_dir(ep) / "frames" / f"{f:06d}.png")
+        images.append(cv2.GaussianBlur(cv2.imread(str(path)), (9, 9), 0).astype(np.int16))
+        people += [d["box"] for d in detect_boxes(path, "person", ep_dir(ep) / f"gdino_human_{f:06d}.json")]
+    change = (np.abs(images[0] - images[1]).max(axis=2) > CHANGE_THRESHOLD).astype(np.uint8)
+    h, w = change.shape
+    for b in people:   # ignore the people, slightly enlarged
+        m = 0.1 * (b["y1"] - b["y0"])
+        change[max(0, int(b["y0"] - m)):int(b["y1"] + m), max(0, int(b["x0"] - m)):int(b["x1"] + m)] = 0
+    keep = np.zeros_like(change)
+    keep[max(0, int(region["y0"])):int(region["y1"]), max(0, int(region["x0"])):int(region["x1"])] = 1
+    change = cv2.morphologyEx(change & keep, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    change = cv2.morphologyEx(change, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(change)
+    if n <= 1:
+        return None
+    k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if stats[k, cv2.CC_STAT_AREA] < CHANGE_MIN_AREA * h * w:
+        return None
+    # rejoin pieces of the same object cut apart by a masked-out person: merge nearby changed regions
+    to_box = lambda j: {"x0": float(stats[j, 0]), "y0": float(stats[j, 1]),
+                        "x1": float(stats[j, 0] + stats[j, 2]), "y1": float(stats[j, 1] + stats[j, 3])}
+    box, merged = to_box(k), True
+    while merged:
+        merged = False
+        for j in range(1, n):
+            other = to_box(j)
+            if stats[j, cv2.CC_STAT_AREA] >= CHANGE_PIECE_AREA * h * w and box_intersection(box, other) < box_area(other) \
+                    and box_gap(box, other) < CHANGE_MERGE_GAP * w:
+                box = {"x0": min(box["x0"], other["x0"]), "y0": min(box["y0"], other["y0"]),
+                       "x1": max(box["x1"], other["x1"]), "y1": max(box["y1"], other["y1"])}
+                merged = True
+    return {"box": box,
+            "confidence": 0.0, "prompt": "change between first and last frame", "change": True}
+
+
 def detect_on_frame(ep: dict, video: Path, tracks: dict, prompts: list[str], frame: int):
     """Subject + chosen object on one reference frame, or None: (frame, subject, path, best, scored)."""
     image = extract_frame(video, frame, ep_dir(ep) / "frames" / f"{frame:06d}.png")
@@ -289,6 +339,19 @@ def detect_on_frame(ep: dict, video: Path, tracks: dict, prompts: list[str], fra
     movers = [i for i, m in zip(pool, motion) if m >= MOTION_MIN]
     if movers:   # the most confident detection among the candidates that move (whole object, not a part)
         best = max(movers, key=lambda i: scored[i].get("confidence", 0.0))
+    if scored[best].get("motion", 0.0) < MOTION_CLEAR:
+        # nothing clearly moves: the target may be something the detector never proposed; try what changed
+        # search everywhere any person goes: frame-to-frame linking of the subject can jump to a bystander
+        everyone = [b for boxes_t in tracks.values() for b in boxes_t] + [subject]
+        hm = max(b["y1"] - b["y0"] for b in everyone)
+        people_region = {"x0": min(b["x0"] for b in everyone) - 0.3 * hm, "y0": min(b["y0"] for b in everyone),
+                         "x1": max(b["x1"] for b in everyone) + 0.3 * hm, "y1": max(b["y1"] for b in everyone) + 0.1 * hm}
+        extra = change_candidate(ep, video, people_region)
+        if extra is not None and all(box_iou(extra["box"], c["box"]) < 0.7 for c in scored):
+            m = motion_scores(ep, video, frame, [extra], f"f{frame:06d}_change")[0]
+            scored.append({**extra, "score": 0.0, "motion": round(m, 3)})
+            if m >= MOTION_CLEAR:
+                best = len(scored) - 1
     return frame, subject, path, best, scored
 
 
