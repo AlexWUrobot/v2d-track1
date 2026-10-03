@@ -51,8 +51,7 @@ REACH_MIN = 0.3                 # the subject's box must cover this much of a ca
 MOTION_CANDIDATES = 6           # candidates tracked with SAM2 to find the one that moves
 MOTION_STRIDE = 3               # track on every 3rd frame at half resolution (fast; motion is all we need)
 MOTION_MIN = 0.03               # a candidate "moves" when its mask centre travels 3% of the frame height
-MOTION_CLEAR = 0.05             # below this the chosen object barely moves: suspect, try the end of the episode
-END_REF_OFFSETS = (0, 30, 60)   # frames before the end tried as reference when nothing moves from the start
+MOTION_CLEAR = 0.05             # a mesh source's chosen object must move at least this much
 SCALE_TOLERANCE = 0.10          # rescale an object mesh when depth says it is >10% off (black pan: 0.65)
 REFINE_WINDOW = 360  # frames per refinement window; 360 fit in 16 GB with ~6 GB to spare (episode 16)
 
@@ -306,17 +305,6 @@ def detect(episodes: list[dict], out_name: str = "detections.json") -> dict:
             chosen = detect_on_frame(ep, video, tracks, prompts, frame)
             if chosen:
                 break
-        moved = lambda ch: ch[4][ch[3]].get("motion", 0.0) if ch else 0.0
-        if moved(chosen) < MOTION_CLEAR:
-            # nothing clearly moves from the start: the object may be unrecognisable there (an upside-down desk)
-            # but ordinary at the end of the task, so detect again near the last frame; SAM2 tracks backwards too
-            for frame in sorted({max(0, ep["length"] - 1 - k) for k in END_REF_OFFSETS}, reverse=True):
-                late = detect_on_frame(ep, video, tracks, prompts, frame)
-                if moved(late) >= MOTION_CLEAR:
-                    print(f"episode {ep['index']}: no clear mover at the start (motion {moved(chosen):.2f}); "
-                          f"using frame {frame} (motion {moved(late):.2f})")
-                    chosen = late
-                    break
         if chosen is None:
             print(f"episode {ep['index']}: no usable person/object pair on any candidate frame")
             detections[str(ep["index"])] = None
