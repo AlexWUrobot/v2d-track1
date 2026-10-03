@@ -83,7 +83,7 @@ def jitter(x: np.ndarray) -> float:
 
 def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: np.ndarray, obj_rgb: np.ndarray,
                   scale: float = 0.5) -> None:
-    """Overlay the submitted body (blue points) and object (its own vertex colours, far-to-near) on the video."""
+    """Overlay the submitted body (blue points) and object (its own vertex colours), depth-ordered, on the video."""
     import cv2
     cap = cv2.VideoCapture(str(video))
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) * scale), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) * scale)
@@ -93,13 +93,15 @@ def write_preview(video: Path, out: Path, K: np.ndarray, body: np.ndarray, obj: 
         if not ok:
             break
         frame = cv2.resize(frame, (w, h))
-        for points, colors in ((body[i], np.tile([255, 140, 40], (len(body[i]), 1))), (obj[i], obj_rgb[:, ::-1])):
-            order = np.argsort(-points[:, 2])
-            uv = points[order] @ K[i].T
-            uv = (uv[:, :2] / uv[:, 2:3] * scale).astype(int)
-            for (u, v), color in zip(uv, colors[order]):
-                if 0 <= u < w and 0 <= v < h:
-                    cv2.circle(frame, (int(u), int(v)), 1, tuple(int(x) for x in color), -1)
+        # body and object drawn together far-to-near, so whichever is nearer the camera covers the other
+        points = np.concatenate([body[i], obj[i]])
+        colors = np.concatenate([np.tile([255, 140, 40], (len(body[i]), 1)), obj_rgb[:, ::-1]])
+        order = np.argsort(-points[:, 2])
+        uv = points[order] @ K[i].T
+        uv = (uv[:, :2] / uv[:, 2:3] * scale).astype(int)
+        for (u, v), color in zip(uv, colors[order]):
+            if 0 <= u < w and 0 <= v < h:
+                cv2.circle(frame, (int(u), int(v)), 1, tuple(int(x) for x in color), -1)
         cv2.putText(frame, f"frame {i:06d}", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
         writer.write(frame)
     writer.release()
@@ -135,6 +137,8 @@ def symmetry_rotations(mesh, tol: float = 0.025) -> tuple[np.ndarray, list[np.nd
 
 COLOUR_DECISIVE_GAIN = 0.15   # colour must beat the unrotated pose by this fraction to override continuity
 COLOUR_TIE = 0.05             # candidates within this fraction of the best colour score count as equally good
+COLOUR_MIN_POINTS = 200       # visible mesh points (summed over checked frames) a candidate needs to be scored
+COLOUR_MIN_SEGMENT = 15       # shorter tracking segments never override continuity on colour
 
 
 def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: list[int],
@@ -178,10 +182,14 @@ def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: l
             norm = lambda x: x / (x.sum(1, keepdims=True) + 1e-6)
             err += np.abs(norm(seen) - norm(colors[inside])).sum(1).sum()
             count += inside.sum()
-        scores.append(err / max(count, 1))
-    scores = np.asarray(scores)
-    best_score = float(scores.min())
-    decisive = scores[0] > 0 and (scores[0] - best_score) / scores[0] >= COLOUR_DECISIVE_GAIN
+        # no (or too little) visible evidence is not a perfect match: leave the candidate unscored
+        scores.append(err / count if count >= COLOUR_MIN_POINTS else np.nan)
+    scores = np.asarray(scores, float)
+    scored = np.isfinite(scores)
+    n_frames = (apply.stop if apply.stop is not None else len(R)) - (apply.start or 0)
+    best_score = float(np.nanmin(scores)) if scored.all() else np.nan
+    decisive = (scored.all() and n_frames >= COLOUR_MIN_SEGMENT and scores[0] > 0
+                and (scores[0] - best_score) / scores[0] >= COLOUR_DECISIVE_GAIN)
     pool = np.flatnonzero(scores <= best_score * (1 + COLOUR_TIE)) if decisive else np.arange(len(candidates))
     # among equally plausible symmetric poses, stay continuous with the previous segment (or turn the least)
     first = apply.start or 0
@@ -195,9 +203,71 @@ def resolve_symmetry_by_color(mesh, R, t, K, video: Path, masks: Path, frames: l
     R_new[apply] = np.einsum("tij,jk->tik", R[apply], S)
     t_new[apply] = t[apply] + np.einsum("tij,j->ti", R[apply], c - S @ c)
     angle = np.degrees(np.arccos(np.clip((np.trace(S) - 1) / 2, -1, 1)))
-    why = "colour-decisive" if decisive else "colour ambiguous, kept continuity"
+    why = ("colour-decisive" if decisive else "too little evidence, kept continuity" if not scored.all()
+           or n_frames < COLOUR_MIN_SEGMENT else "colour ambiguous, kept continuity")
     return R_new, t_new, (f"{len(candidates)} shape-preserving rotations, colour error {scores[best]:.3f} "
                           f"(identity {scores[0]:.3f}; {why}); applied a {angle:.0f} deg turn")
+
+
+def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """Maximal [start, end) runs of True."""
+    edges = np.flatnonzero(np.diff(np.r_[0, mask.astype(np.int8), 0]))
+    return list(zip(edges[::2], edges[1::2]))
+
+
+def body_object_gap(body: np.ndarray, R: np.ndarray, t: np.ndarray, surface: np.ndarray) -> np.ndarray:
+    """Per-frame minimum distance between body vertices (already subsampled) and the posed object surface."""
+    posed = np.einsum("tij,pj->tpi", R, surface) + t[:, None]
+    return np.array([np.sqrt(((body[i][:, None] - posed[i][None]) ** 2).sum(-1).min()) for i in range(len(R))])
+
+
+def stabilise_object(R: np.ndarray, t: np.ndarray, gap: np.ndarray, visible: np.ndarray | None, *,
+                     contact_m: float = 0.05, static_m: float = 0.10, occluded_fraction: float = 0.25,
+                     contact_pad: int = 5, min_run: int = 5) -> tuple[np.ndarray, np.ndarray, str]:
+    """Physical priors on the tracked object pose, applied before temporal smoothing.
+
+    Occluded frames (visible object pixels below ``occluded_fraction`` of the episode's typical visible area):
+    the tracker has no evidence there, so rotation is interpolated between the frames bracketing the occlusion;
+    if the object barely moved across it (< ``static_m``), so is translation (a table hidden behind the person
+    stays put). Untouched frames (no body vertex within ``contact_m``, padded by ``contact_pad`` frames) whose
+    translation stays within ``static_m`` of its median for ``min_run``+ frames: a resting object cannot move, so
+    hold the run's mean rotation and median translation.
+    """
+    from scipy.spatial.transform import Slerp
+    R, t = R.copy(), t.copy()
+    T = len(R)
+    occluded = np.zeros(T, bool)
+    if visible is not None and (visible > 0).any():
+        occluded = visible < occluded_fraction * np.percentile(visible[visible > 0], 75)
+    held_occ = moved_occ = 0
+    for a, b in _runs(occluded):
+        lo, hi = a - 1, b
+        if lo < 0 and hi >= T:
+            continue
+        if lo < 0 or hi >= T:                       # occluded at the start or end: hold the nearest seen pose
+            k = hi if lo < 0 else lo
+            R[a:b] = R[k]
+            held_occ += b - a
+            continue
+        frac = (np.arange(a, b) - lo) / (hi - lo)
+        R[a:b] = Slerp([0, 1], Rotation.from_matrix(np.stack([R[lo], R[hi]])))(frac).as_matrix()
+        if np.linalg.norm(t[hi] - t[lo]) < static_m:
+            t[a:b] = t[lo] + frac[:, None] * (t[hi] - t[lo])
+            held_occ += b - a
+        else:
+            moved_occ += b - a
+    contact = np.convolve((gap < contact_m).astype(int), np.ones(2 * contact_pad + 1, int), "same") > 0
+    held_static = 0
+    for a, b in _runs(~contact):
+        if b - a < min_run:
+            continue
+        centre = np.median(t[a:b], 0)
+        if np.linalg.norm(t[a:b] - centre, axis=1).max() < static_m:
+            R[a:b] = Rotation.from_matrix(R[a:b]).mean().as_matrix()
+            t[a:b] = centre
+            held_static += b - a
+    return R, t, (f"occluded {occluded.sum()} frames ({held_occ} held/interpolated, {moved_occ} rotation-only), "
+                  f"untouched-and-static {held_static} frames held still")
 
 
 def episode_constant(values: np.ndarray, name: str, tol: float) -> np.ndarray:
@@ -218,9 +288,11 @@ def main() -> None:
                          "as the submission kit requires; not the copy bundled with SAM 3D Body")
     ap.add_argument("--episode", type=int, required=True)
     ap.add_argument("--out_dir", type=Path, required=True)
-    ap.add_argument("--object_rotation", choices=["foundationpose", "cari4d"], default="foundationpose",
-                    help="FoundationPose's tracked rotation (CARI4D's input), or CoCoNet's prediction that refinement "
-                         "keeps frozen; CoCoNet's was visibly wrong on the foam block (ep 16)")
+    ap.add_argument("--object_rotation", choices=["cari4d", "foundationpose"], default="cari4d",
+                    help="CARI4D's refined rotation (default: its object silhouette matches the video as well or better "
+                         "on 24 of 30 Track 1 episodes, e.g. iron IoU 0.71 vs 0.66) or FoundationPose's tracked one")
+    ap.add_argument("--no_stabilise", dest="stabilise", action="store_false",
+                    help="skip the occlusion / untouched-object priors (see stabilise_object)")
     ap.add_argument("--smooth_sigma", type=float, default=2.0, help="temporal Gaussian sigma in frames; 0 disables")
     ap.add_argument("--video", type=Path, help="source video; with --preview writes an overlay of what is submitted")
     ap.add_argument("--object_masks", type=Path, help="SAM2 object mask folder; with --video, resolves rotations of "
@@ -304,7 +376,7 @@ def main() -> None:
               f"(sigma {args.smooth_sigma})")
 
     # --- object: aligned mesh posed object-to-camera in metres -------------------------------------------
-    # Rotation from FoundationPose tracking (CARI4D's input) by default; translation from contact refinement.
+    # Rotation from CARI4D's refinement by default (or FoundationPose tracking); translation from contact refinement.
     R_src = pr["pose_abs_postopt"] if args.object_rotation == "cari4d" else np.asarray(d["in"]["pose_abs"])
     R_raw = R_src.astype(np.float64)[:, :3, :3]
     t_raw = pr["pose_abs_postopt"].astype(np.float64)[:, :3, 3]
@@ -325,13 +397,20 @@ def main() -> None:
             R_raw, t_raw, note = resolve_symmetry_by_color(mesh, R_raw, t_raw, K_all, args.video, args.object_masks,
                                                            check, apply=slice(a, b), previous=R_raw[a - 1] if a > 0 else None)
             print(f"  symmetry (frames {a}-{b - 1}): {note}")
+    surface = np.asarray(mesh.sample(1000))
+    if args.stabilise:
+        visible = None
+        if args.fp_pkl and args.fp_pkl.exists():
+            import pickle
+            visible = np.asarray(pickle.load(args.fp_pkl.open("rb"))["fp_observed_visible_pixels"], float).reshape(len(frames), -1)[:, 0]
+        raw_gap = body_object_gap(scorer_verts[:, ::4], R_raw, t_raw, surface)
+        R_raw, t_raw, note = stabilise_object(R_raw, t_raw, raw_gap, visible)
+        print(f"  stabilise: {note}")
     R, t = smooth_rotations(R_raw, args.smooth_sigma), smooth_series(t_raw, args.smooth_sigma)
     step = lambda Rs: np.degrees(Rotation.from_matrix(np.einsum("tji,tjk->tik", Rs[1:], Rs[:-1])).magnitude()).mean()
     print(f"  object ({args.object_rotation} rotation): rotation change {step(R_raw):.2f} -> {step(R):.2f} deg/frame, "
           f"translation jitter {jitter(t_raw[:, None]) * 100:.3f} -> {jitter(t[:, None]) * 100:.3f} cm/frame^2")
-    surface = np.asarray(mesh.sample(1000))
-    posed = np.einsum("tij,pj->tpi", R, surface) + t[:, None]
-    gap = np.array([np.sqrt(((scorer_verts[i, ::4, None] - posed[i, None]) ** 2).sum(-1).min()) for i in range(len(posed))])
+    gap = body_object_gap(scorer_verts[:, ::4], R, t, surface)
     print(f"  body -> object surface gap per frame: min {gap.min() * 100:.1f} cm, median {np.median(gap) * 100:.1f} cm, "
           f"frames within 2 cm: {(gap < 0.02).sum()}/{len(gap)}")
     print(f"  object extents {mesh.extents.round(3)} m, translation range z {t[:, 2].min():.2f}..{t[:, 2].max():.2f} m")
