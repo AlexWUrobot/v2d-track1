@@ -1,4 +1,4 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYOPENGL_PLATFORM=egl
 WORKDIR /app
@@ -24,7 +24,10 @@ RUN pip install --no-cache-dir \
     git+https://github.com/mattloper/chumpy.git
 
 # WiLoR mini pipeline — provides WiLorHandPose3dEstimationPipeline (detector + reconstructor).
-RUN pip install --no-cache-dir git+https://github.com/warmshao/WiLoR-mini.git
+# --no-deps: WiLoR-mini pins torch<=2.5 (no sm_120 kernels) and ultralytics==8.1.34 (breaks on
+# torch>=2.6 weights_only loading); the base torch 2.7.1 and the ultralytics above are kept.
+RUN pip install --no-cache-dir scikit-image roma py-cpuinfo pandas seaborn && \
+    pip install --no-cache-dir --no-deps git+https://github.com/warmshao/WiLoR-mini.git
 
 COPY . /workspace
 RUN pip install -e /workspace/v2d_common \

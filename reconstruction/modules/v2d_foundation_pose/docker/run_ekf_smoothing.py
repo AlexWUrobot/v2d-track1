@@ -11,7 +11,7 @@ def run_ekf_smoothing(
     intrinsics_path: str,
     weights_dir: str,
     output_dir: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     masks_folder: str = None,
     process_noise_xy: float = 0.005,
     process_noise_z: float = 0.005,
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     parser.add_argument("--mesh_path",             required=True)
     parser.add_argument("--intrinsics_path",       required=True)
     parser.add_argument("--weights_dir",           required=True)
-    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default="nvidia_tensorrt")
+    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"))
     parser.add_argument("--output_dir",            required=True)
     parser.add_argument("--masks_folder",          default=None)
     parser.add_argument("--process_noise_xy",      type=float, default=0.005)

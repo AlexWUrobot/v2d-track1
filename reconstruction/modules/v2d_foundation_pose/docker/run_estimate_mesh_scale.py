@@ -13,7 +13,7 @@ def run_estimate_mesh_scale(
     intrinsics_path: str,
     weights_dir: str,
     scale_path: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     rescaled_mesh_path: str = None,
     pose_path: str = None,
     lo: float = 0.5,
@@ -78,7 +78,7 @@ if __name__ == "__main__":
     parser.add_argument("--mask_path", required=True)
     parser.add_argument("--intrinsics_path", required=True)
     parser.add_argument("--weights_dir", required=True)
-    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default="nvidia_tensorrt")
+    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"))
     parser.add_argument("--scale_path", required=True)
     parser.add_argument("--rescaled_mesh_path", default=None)
     parser.add_argument("--pose_path", default=None)

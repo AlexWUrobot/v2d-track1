@@ -7,7 +7,7 @@ from v2d.foundation_pose.docker._config import IMAGE_NAME, MODULES_DIR
 
 def run_download(
     output_dir: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     accept_nvidia_model_eula: bool = False,
     dev: bool = False,
 ) -> None:
@@ -40,7 +40,7 @@ if __name__ == "__main__":
     parser.add_argument("--output_dir", type=str, required=True, help="Output directory for weights")
     parser.add_argument(
         "--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"),
-        default="nvidia_tensorrt",
+        default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     )
     parser.add_argument("--accept_nvidia_model_eula", action="store_true")
     parser.add_argument("--dev", action="store_true", help="Mount local modules for development")

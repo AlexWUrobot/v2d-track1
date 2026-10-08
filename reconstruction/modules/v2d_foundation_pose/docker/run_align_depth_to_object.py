@@ -13,7 +13,7 @@ def run_align_depth_to_object(
     intrinsics_path: str,
     weights_dir: str,
     output_depth_path: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     scale_lo: float = 0.5,
     scale_hi: float = 2.0,
     shift_lo: float = -0.5,
@@ -71,7 +71,7 @@ if __name__ == "__main__":
     parser.add_argument("--mask_path", required=True)
     parser.add_argument("--intrinsics_path", required=True)
     parser.add_argument("--weights_dir", required=True)
-    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default="nvidia_tensorrt")
+    parser.add_argument("--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"), default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"))
     parser.add_argument("--output_depth_path", required=True)
     parser.add_argument("--scale_lo", type=float, default=0.5)
     parser.add_argument("--scale_hi", type=float, default=2.0)

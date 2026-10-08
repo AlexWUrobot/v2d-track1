@@ -17,6 +17,18 @@ from learning.datasets.pose_dataset import *
 
 
 
+
+def _full_res_warp_chunk() -> int:
+  """Hypotheses warped per full-resolution chunk. Chunking is exact (nearest warps); it only bounds memory.
+
+  V2D_FP_WARP_CHUNK overrides it; the default is 32 below 24 GB (e.g. 16 GB RTX 5080 Laptop), else unchunked.
+  """
+  if os.environ.get("V2D_FP_WARP_CHUNK"):
+    return int(os.environ["V2D_FP_WARP_CHUNK"])
+  if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 24 * 1024**3:
+    return 32
+  return 1 << 30
+
 class PairH5Dataset(torch.utils.data.Dataset):
   def __init__(self, cfg, h5_file, mode='train', max_num_key=None, cache_data=None):
     self.cfg = cfg
@@ -86,9 +98,13 @@ class PairH5Dataset(torch.utils.data.Dataset):
     batch.Ks = batch.Ks.cuda()
 
     if batch.xyz_mapAs is None:
-      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-      batch.xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
-      batch.xyz_mapAs = kornia.geometry.transform.warp_perspective(batch.xyz_mapAs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
+      chunk = _full_res_warp_chunk()
+      xyz_maps = []
+      for i in range(0, bs, chunk):
+        depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_map = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
+        xyz_maps.append(kornia.geometry.transform.warp_perspective(xyz_map, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
+      batch.xyz_mapAs = torch.cat(xyz_maps, 0)
     batch.xyz_mapAs = batch.xyz_mapAs.cuda()
     if self.cfg['normalize_xyz']:
       invalid = batch.xyz_mapAs[:,2:3]<0.001
@@ -99,9 +115,13 @@ class PairH5Dataset(torch.utils.data.Dataset):
       batch.xyz_mapAs[invalid.expand(bs,3,-1,-1)] = 0
 
     if batch.xyz_mapBs is None:
-      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-      batch.xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
-      batch.xyz_mapBs = kornia.geometry.transform.warp_perspective(batch.xyz_mapBs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
+      chunk = _full_res_warp_chunk()
+      xyz_maps = []
+      for i in range(0, bs, chunk):
+        depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_map = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
+        xyz_maps.append(kornia.geometry.transform.warp_perspective(xyz_map, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
+      batch.xyz_mapBs = torch.cat(xyz_maps, 0)
     batch.xyz_mapBs = batch.xyz_mapBs.cuda()
     if self.cfg['normalize_xyz']:
       invalid = batch.xyz_mapBs[:,2:3]<0.001
@@ -144,9 +164,13 @@ class TripletH5Dataset(PairH5Dataset):
     batch.Ks = batch.Ks.cuda()
 
     if batch.xyz_mapAs is None:
-      depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-      batch.xyz_mapAs = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
-      batch.xyz_mapAs = kornia.geometry.transform.warp_perspective(batch.xyz_mapAs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
+      chunk = _full_res_warp_chunk()
+      xyz_maps = []
+      for i in range(0, bs, chunk):
+        depthAs_ori = kornia.geometry.transform.warp_perspective(batch.depthAs.cuda().expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_map = depth2xyzmap_batch(depthAs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
+        xyz_maps.append(kornia.geometry.transform.warp_perspective(xyz_map, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
+      batch.xyz_mapAs = torch.cat(xyz_maps, 0)
     batch.xyz_mapAs = batch.xyz_mapAs.cuda()
     invalid = batch.xyz_mapAs[:,2:3]<0.1
     batch.xyz_mapAs = (batch.xyz_mapAs-batch.poseA[:,:3,3].reshape(bs,3,1,1))
@@ -156,9 +180,13 @@ class TripletH5Dataset(PairH5Dataset):
       batch.xyz_mapAs[invalid.expand(bs,3,-1,-1)] = 0
 
     if batch.xyz_mapBs is None:
-      depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1), crop_to_oris, dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
-      batch.xyz_mapBs = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks, zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
-      batch.xyz_mapBs = kornia.geometry.transform.warp_perspective(batch.xyz_mapBs, tf_to_crops, dsize=(H,W), mode='nearest', align_corners=False)
+      chunk = _full_res_warp_chunk()
+      xyz_maps = []
+      for i in range(0, bs, chunk):
+        depthBs_ori = kornia.geometry.transform.warp_perspective(batch.depthBs.cuda().expand(bs,-1,-1,-1)[i:i+chunk], crop_to_oris[i:i+chunk], dsize=(H_ori, W_ori), mode='nearest', align_corners=False)
+        xyz_map = depth2xyzmap_batch(depthBs_ori[:,0], batch.Ks[i:i+chunk], zfar=np.inf).permute(0,3,1,2)  #(B,3,H,W)
+        xyz_maps.append(kornia.geometry.transform.warp_perspective(xyz_map, tf_to_crops[i:i+chunk], dsize=(H,W), mode='nearest', align_corners=False))
+      batch.xyz_mapBs = torch.cat(xyz_maps, 0)
     batch.xyz_mapBs = batch.xyz_mapBs.cuda()
     invalid = batch.xyz_mapBs[:,2:3]<0.1
     batch.xyz_mapBs = (batch.xyz_mapBs-batch.poseA[:,:3,3].reshape(bs,3,1,1))

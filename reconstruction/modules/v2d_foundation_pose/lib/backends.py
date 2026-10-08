@@ -13,7 +13,7 @@ from v2d.foundation_pose.lib.trt_engine import ensure_engines, runtime_manifest
 
 NVIDIA_TENSORRT = "nvidia_tensorrt"
 NVLABS_PYTORCH = "nvlabs_pytorch"
-DEFAULT_BACKEND = NVIDIA_TENSORRT
+DEFAULT_BACKEND = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", NVIDIA_TENSORRT)
 SUPPORTED_BACKENDS = (NVIDIA_TENSORRT, NVLABS_PYTORCH)
 
 

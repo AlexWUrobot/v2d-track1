@@ -1,4 +1,7 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel
+FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-devel
+# Blackwell (sm_120) port; see v2d_cari4d/docker/Dockerfile.
+# The 2.7.1 base ships CMake 4, which rejects the old minimum versions in pybind11 v2.10 / Eigen / mycpp.
+ENV CMAKE_POLICY_VERSION_MINIMUM=3.5
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 
@@ -52,14 +55,14 @@ RUN pip install \
     kornia \
     pyrender
 
-RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu124.html
+RUN pip install kaolin==0.18.0 -f https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.7.1_cu128.html
 
-RUN TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip3 install "git+https://github.com/facebookresearch/pytorch3d.git"
+RUN FORCE_CUDA=1 TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 12.0" pip install --no-build-isolation "git+https://github.com/facebookresearch/pytorch3d.git@v0.7.9"
 
 RUN git clone https://github.com/NVlabs/nvdiffrast /workspace/third_party/nvdiffrast && \
     cd /workspace/third_party/nvdiffrast && \
     pip install setuptools wheel ninja && \
-    TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install . --no-build-isolation
+    TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 12.0" pip install . --no-build-isolation
 
 ENV OPENCV_IO_ENABLE_OPENEXR=1
 
@@ -75,17 +78,10 @@ RUN pip install \
     openpyxl \
     wandb
 
-RUN apt-get update && apt-get install -y \
-    libnvinfer-bin=10.7.0.23-1+cuda12.6 \
-    libnvinfer10=10.7.0.23-1+cuda12.6 \
-    libnvinfer-lean10=10.7.0.23-1+cuda12.6 \
-    libnvinfer-plugin10=10.7.0.23-1+cuda12.6 \
-    libnvinfer-vc-plugin10=10.7.0.23-1+cuda12.6 \
-    libnvinfer-dispatch10=10.7.0.23-1+cuda12.6 \
-    libnvonnxparsers10=10.7.0.23-1+cuda12.6 \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN pip install h5py fast_simplification gdown "tensorrt-cu12==10.7.0.post1"
+# Blackwell port: TensorRT 10.7 has no sm_120 support, so the apt trtexec pins are dropped and
+# the image defaults to the nvlabs_pytorch backend (V2D_FOUNDATION_POSE_BACKEND overrides).
+RUN pip install h5py fast_simplification gdown "tensorrt-cu12==10.9.0.34"
+ENV V2D_FOUNDATION_POSE_BACKEND=nvlabs_pytorch
 
 COPY v2d_foundation_pose/lib/FoundationPose/mycpp /workspace/v2d_foundation_pose/lib/FoundationPose/mycpp
 COPY v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda /workspace/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda
@@ -94,7 +90,7 @@ RUN cd /workspace/v2d_foundation_pose/lib/FoundationPose/mycpp \
     && mkdir -p build && cd build && cmake .. -DPYTHON_EXECUTABLE=$(which python) && make -j11
 
 RUN cd /workspace/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda && \
-    TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0" pip install -e .
+    TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0 12.0" pip install -e .
 
 COPY v2d_common /workspace/v2d_common
 COPY v2d_mv /workspace/v2d_mv

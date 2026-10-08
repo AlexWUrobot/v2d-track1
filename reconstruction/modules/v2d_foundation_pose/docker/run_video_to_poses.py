@@ -13,7 +13,7 @@ def run_video_to_poses(
     mesh_path: str,
     poses_dir: str,
     weights_dir: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     reference_frame: int = 0,
     target_width: int = None,
     target_height: int = None,
@@ -71,7 +71,7 @@ if __name__ == "__main__":
     parser.add_argument("--weights_dir", required=True)
     parser.add_argument(
         "--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"),
-        default="nvidia_tensorrt",
+        default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     )
     parser.add_argument("--reference_frame", type=int, default=0)
     parser.add_argument("--target_width", type=int, default=None)

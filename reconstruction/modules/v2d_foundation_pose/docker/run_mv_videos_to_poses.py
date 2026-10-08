@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+import os
 from pathlib import Path
 
 from v2d.docker.container import run_in_container
@@ -16,7 +17,7 @@ def run_mv_videos_to_poses(
     mesh_path: str,
     weights_dir: str,
     output_dir: str,
-    backend: str = "nvidia_tensorrt",
+    backend: str = os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     symmetry_path: str | None = None,
     config_path: str = str(_LIB_CONFIG),
     debug: int = -1,
@@ -77,7 +78,7 @@ if __name__ == "__main__":
     parser.add_argument("--weights_dir", type=str, required=True, help="Directory containing FoundationPose weights")
     parser.add_argument(
         "--backend", choices=("nvidia_tensorrt", "nvlabs_pytorch"),
-        default="nvidia_tensorrt",
+        default=os.environ.get("V2D_FOUNDATION_POSE_BACKEND", "nvidia_tensorrt"),
     )
     parser.add_argument("--output_dir", type=str, required=True, help="Directory for output poses")
     parser.add_argument("--config_path", type=str, default=str(_LIB_CONFIG), help="Path to config YAML")
