@@ -1,0 +1,16 @@
+{
+  "_comment": "Grounding DINO prompt per Track 3 object. Objects without a public scan (wooden_spoon) fall back to SAM3D mesh generation.",
+  "prompts": {
+    "beige_cup": "a beige cup",
+    "blue_cup": "a blue cup",
+    "mini_dust_pan": "a small dust pan",
+    "mini_sweeper": "a small hand brush",
+    "plastic_dish_rack": "a plastic dish rack",
+    "water_pitcher": "a watering can",
+    "white_pot": "a white pot",
+    "white_pot_lid": "a white pot lid",
+    "wooden_piece_1": "a wooden board",
+    "wooden_piece_2": "a wooden board",
+    "wooden_spoon": "a wooden spoon"
+  }
+}

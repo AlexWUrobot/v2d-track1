@@ -1,0 +1,24 @@
+{
+  "_comment": "REF per (split, episode): a frame where every object is visible and apart (Grounding DINO prompts SAM2 there, FoundationPose registers there and tracks both ways). Default 0. Picked from scripts/contact_sheet.py sheets. Evaluation: frame 0 for the other 17 episodes (objects apart and visible); 1: lid on pot at 0; 20, 32: cup in hand at 0.",
+  "public": {
+    "0": 150,
+    "11": 0,
+    "39": 0
+  },
+  "evaluation": {
+    "1": 143,
+    "20": 172,
+    "32": 258
+  },
+  "hands": {
+    "_comment": "Frame where WiLoR sees both hands, for episodes whose object REF frame misses one (SAM2 only tracks hands present at its prompt frame). The first object is re-run at this frame and only its hands are used.",
+    "public": {
+      "0": 143
+    },
+    "evaluation": {
+      "14": 9,
+      "16": 11,
+      "20": 165
+    }
+  }
+}
