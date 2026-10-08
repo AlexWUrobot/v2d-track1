@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Start floating-Sharpa FlashSAC training on one Track 3 episode in a detached container.
+#
+#   scripts/train_episode.sh public 0 budget training.total_environment_steps=100003840
+#   scripts/flash.sh wait t3_public_000_budget          # block until done
+#
+# sim.fps is the source video rate and motion_speed 1, so one control step is one video frame and
+# the evaluator's reference_frame lines up with the scoring roster (the stock recipe's 0.5x
+# playback would not). Replay 1M fits a 16 GB GPU with 1024 worlds (2M runs out of memory).
+# Output: outputs/<split>_<episode>_<run>/ (train.log, policy_<steps>.safetensors).
+set -euo pipefail
+SPLIT=${1:?split}; EP=${2:?episode}; RUN=${3:?run name}; shift 3
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SEQ="t3_${SPLIT}_$(printf %06d "$EP")"
+PARQUET_DIR="$(readlink -f "$ROOT/motion")/processed/sequence_id=${SEQ}/robot_name=sharpa_wave"
+[[ -d "$PARQUET_DIR" ]] || { echo "missing $PARQUET_DIR" >&2; exit 1; }
+TAG="${SPLIT}_$(printf %03d "$EP")_${RUN}"
+OUT="$(readlink -f "$ROOT/outputs")/${TAG}"
+mkdir -p "$OUT"
+"$ROOT/scripts/flash.sh" run "t3_${TAG}" "$OUT/train.log" python scripts/train_flash_sac.py experiment=sharpa_flash_sac \
+  "task.parquet='${PARQUET_DIR}'" sim.fps=20.254119873046875 task.motion_speed=1.0 \
+  scene.world_count=1024 training.replay.capacity=1000000 \
+  reset.seed=42 logging.mode=disabled output_dir="$OUT" "$@"
