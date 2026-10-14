@@ -8,6 +8,11 @@
 # the evaluator's reference_frame lines up with the scoring roster (the stock recipe's 0.5x
 # playback would not). Replay 1M fits a 16 GB GPU with 1024 worlds (2M runs out of memory).
 # Output: outputs/<split>_<episode>_<run>/ (train.log, policy_<steps>.safetensors).
+#
+# Slower playback (the stock recipe's 0.5x) with one control step per video frame:
+#   SPEED=0.5 FPS=$(scripts/playback_fps.py <frames> 0.5) SUBSTEPS=10 scripts/train_episode.sh ...
+# FPS must make the loader produce exactly one sample per source frame (see playback_fps.py);
+# SUBSTEPS=10 keeps the physics step at its 1x size while each control step covers twice the time.
 set -euo pipefail
 SPLIT=${1:?split}; EP=${2:?episode}; RUN=${3:?run name}; shift 3
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +23,7 @@ TAG="${SPLIT}_$(printf %03d "$EP")_${RUN}"
 OUT="$(readlink -f "$ROOT/outputs")/${TAG}"
 mkdir -p "$OUT"
 "$ROOT/scripts/flash.sh" run "t3_${TAG}" "$OUT/train.log" python scripts/train_flash_sac.py experiment=sharpa_flash_sac \
-  "task.parquet='${PARQUET_DIR}'" sim.fps=20.254119873046875 task.motion_speed=1.0 \
+  "task.parquet='${PARQUET_DIR}'" sim.fps="${FPS:-20.254119873046875}" task.motion_speed="${SPEED:-1.0}" \
+  sim.substeps="${SUBSTEPS:-5}" \
   scene.world_count=1024 training.replay.capacity=1000000 \
   reset.seed=42 logging.mode=disabled output_dir="$OUT" "$@"
