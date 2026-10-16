@@ -38,7 +38,8 @@ for EP in "${EPISODES[@]}"; do
   if [[ -f "$OUT/policy_${STEPS}.safetensors" ]]; then echo "ep $EP: trained already"; continue; fi
   SUPPORT_ARG=scene.support=true
   grep -qE "Cylinder|Cube" "$SUPPORT" || SUPPORT_ARG=scene.support=false
-  mkdir -p "$OUT"
+  [[ -f "$OUT/claimed_elsewhere" ]] && { echo "ep $EP: claimed by another PC, skipped"; continue; }
+  mkdir -p "$OUT" && touch "$OUT/started_$(hostname)"
   echo "$(date +%T) ep $EP: $SEQ ($SUPPORT_ARG, $STEPS steps)"
   python scripts/train_flash_sac.py experiment=g1_recon_body_flash_sac "task.parquet='$PARQUET'" "$SUPPORT_ARG" \
     scene.world_count="$WORLDS" training.replay.capacity="$REPLAY" training.replay.minimum_size=$((WORLDS * 200)) \
