@@ -36,7 +36,7 @@ git diff --cached --quiet || git commit -q -m "Second-seed runs and v2 submissio
 cd "$REPO"
 git subtree pull -q --prefix=v2d_track3 "$ROOT" master -m "Update Track 3 pipeline (v2d_track3): second-seed runs, v2 submission" \
   || { log "FAILED subtree pull"; exit 1; }
-git pull -q --no-edit origin blackwell-sm120 || { git merge --abort 2>/dev/null; log "FAILED merging GitHub changes; not submitted"; exit 1; }
+git pull -q --no-rebase --no-edit origin blackwell-sm120 || { git merge --abort 2>/dev/null; log "FAILED merging GitHub changes; not submitted"; exit 1; }
 git push -q origin blackwell-sm120 || { log "FAILED push; not submitted"; exit 1; }
 SHA=$(git rev-parse HEAD)
 URL=$(git remote get-url origin | sed 's#\.git$##')/commit/$SHA
