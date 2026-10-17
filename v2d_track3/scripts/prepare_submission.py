@@ -28,11 +28,16 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", nargs="+", default=["full250"],
                     help="Training runs to choose from (e.g. full250 seed43); the best checkpoint over all of them wins.")
-    ap.add_argument("--select", choices=("auc", "mppe"), default="auc",
-                    help="Checkpoint criterion against our reconstruction: highest AUC, or lowest MPPE "
-                         "(for the RPE/MPPE competitions, where one thrown object costs tens of cm).")
+    ap.add_argument("--select", choices=("auc", "mppe", "rpe", "sr"), default="auc",
+                    help="Checkpoint criterion against our reconstruction: highest AUC; lowest MPPE (for the "
+                         "RPE/MPPE competitions, where one thrown object costs tens of cm); or 'sr' = passes "
+                         "MP-SR, then SP-SR, then highest AUC (for the two success-rate competitions).")
     args = ap.parse_args()
-    col, sign = (1, 1.0) if args.select == "auc" else (5, -1.0)  # TSV: steps AUC SP-SR MP-SR RPE MPPE
+    # TSV columns: steps AUC SP-SR MP-SR RPE_cm MPPE_cm. Larger key wins.
+    key = {"auc": lambda r: (float(r[1]),),
+           "mppe": lambda r: (-float(r[5]),),
+           "rpe": lambda r: (-float(r[4]), -float(r[5])),  # single-object episodes have RPE 0: tie-break on MPPE
+           "sr": lambda r: (float(r[3]), float(r[2]), float(r[1]))}[args.select]
 
     out = args.out.resolve()
     if out.exists():
@@ -62,10 +67,10 @@ def main() -> None:
             for line in tsv.read_text().splitlines()[1:]:
                 if line:
                     r = line.split("\t")
-                    candidates.append((sign * float(r[col]), r[0], run, tsv))
+                    candidates.append((key(r), r[0], run, tsv, r))
         if not candidates:
             raise FileNotFoundError(f"episode {e}: no evaluated checkpoints for runs {args.runs}")
-        best, steps, run, tsv = max(candidates)
+        _, steps, run, tsv, best = max(candidates)
         rows = candidates
         checkpoint = (ROOT / "outputs").resolve() / f"evaluation_{e:03d}_{run}" / f"policy_{steps}.safetensors"
         if not checkpoint.exists():
@@ -75,7 +80,8 @@ def main() -> None:
         shutil.copy(f"{rollout}.parquet", out / "rollouts" / f"episode_{e:06d}.parquet")
         shutil.copy(f"{rollout}.metrics.json", out / "rollouts" / f"episode_{e:06d}.json")
         print(f"episode {e:3d}: {len(rows):2d} checkpoints, best {run} {int(steps) // 1_000_000:3d}M "
-              f"({args.select.upper()} vs reconstruction {abs(best):.3f}), {len(objects)} mesh(es)")
+              f"(vs reconstruction: AUC {float(best[1]):.3f} SP-SR {float(best[2]):.0f} MP-SR {float(best[3]):.0f} "
+              f"RPE {float(best[4]):.2f} MPPE {float(best[5]):.2f}), {len(objects)} mesh(es)")
     (out / "checkpoints.json").write_text(json.dumps(checkpoints, indent=1) + "\n")
     print(f"wrote {out}")
 
