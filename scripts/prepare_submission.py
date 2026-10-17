@@ -28,7 +28,11 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", nargs="+", default=["full250"],
                     help="Training runs to choose from (e.g. full250 seed43); the best checkpoint over all of them wins.")
+    ap.add_argument("--select", choices=("auc", "mppe"), default="auc",
+                    help="Checkpoint criterion against our reconstruction: highest AUC, or lowest MPPE "
+                         "(for the RPE/MPPE competitions, where one thrown object costs tens of cm).")
     args = ap.parse_args()
+    col, sign = (1, 1.0) if args.select == "auc" else (5, -1.0)  # TSV: steps AUC SP-SR MP-SR RPE MPPE
 
     out = args.out.resolve()
     if out.exists():
@@ -58,10 +62,10 @@ def main() -> None:
             for line in tsv.read_text().splitlines()[1:]:
                 if line:
                     r = line.split("\t")
-                    candidates.append((float(r[1]), r[0], run, tsv))
+                    candidates.append((sign * float(r[col]), r[0], run, tsv))
         if not candidates:
             raise FileNotFoundError(f"episode {e}: no evaluated checkpoints for runs {args.runs}")
-        auc, steps, run, tsv = max(candidates)
+        best, steps, run, tsv = max(candidates)
         rows = candidates
         checkpoint = (ROOT / "outputs").resolve() / f"evaluation_{e:03d}_{run}" / f"policy_{steps}.safetensors"
         if not checkpoint.exists():
@@ -71,7 +75,7 @@ def main() -> None:
         shutil.copy(f"{rollout}.parquet", out / "rollouts" / f"episode_{e:06d}.parquet")
         shutil.copy(f"{rollout}.metrics.json", out / "rollouts" / f"episode_{e:06d}.json")
         print(f"episode {e:3d}: {len(rows):2d} checkpoints, best {run} {int(steps) // 1_000_000:3d}M "
-              f"(AUC vs reconstruction {auc:.3f}), {len(objects)} mesh(es)")
+              f"({args.select.upper()} vs reconstruction {abs(best):.3f}), {len(objects)} mesh(es)")
     (out / "checkpoints.json").write_text(json.dumps(checkpoints, indent=1) + "\n")
     print(f"wrote {out}")
 
