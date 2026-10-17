@@ -17,7 +17,7 @@ cd "$KIT"
 .venv/bin/python tools/pack_submission.py --track "$TRACK" --results "$ROOT/work/$TAG/results" \
   --dataset-root "$DATASET" --code-commit "$COMMIT_URL" \
   ${FRAME_REFERENCES:+--frame-references "$FRAME_REFERENCES"} -o "$CSV"
-.venv/bin/python submit/v2d_submit.py "$CSV" --track "$TRACK" --dry-run
+.venv/bin/python submit/v2d_submit.py "$CSV" --track "$TRACK" -m "dry run" --dry-run
 echo
 echo "Upload (uses 1 submission of daily quota on each of the 4 competitions):"
 echo "  cd $KIT && .venv/bin/python submit/v2d_submit.py $CSV --track $TRACK -m \"<description>\" --wait --receipt $ROOT/work/$TAG/receipt_\$(date +%Y%m%d_%H%M).json"
