@@ -1,7 +1,7 @@
 """Collect the Track 3 submission inputs: best checkpoint, its rollout, and the simulated meshes.
 
 For each evaluation episode, the checkpoint whose rollout best tracks our reconstruction (AUC
-against the rollout reference, results/curve_evaluation_<ep>_<run>.tsv) is chosen; on public
+against the rollout reference, results/curve_evaluation_<ep>_<run>.tsv, over all --runs) is chosen; on public
 episode 0 that ranking matched the ground-truth ranking (r=0.99). Its evaluator outputs are
 copied as episode_XXXXXX.{parquet,json}, and checkpoints.json lists the policies.
 
@@ -26,7 +26,8 @@ KIT = ROOT.parent / "v2d_submission_kit_v2/v2d_submission_kit"
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--run", default="full250")
+    ap.add_argument("--runs", nargs="+", default=["full250"],
+                    help="Training runs to choose from (e.g. full250 seed43); the best checkpoint over all of them wins.")
     args = ap.parse_args()
 
     out = args.out.resolve()
@@ -49,17 +50,27 @@ def main() -> None:
             src = Path(manifest["assets"][name]["mesh"])
             shutil.copy(src, mesh_dir / f"{name}{src.suffix}")
 
-        tsv = results / f"curve_evaluation_{e:03d}_{args.run}.tsv"
-        rows = [line.split("\t") for line in tsv.read_text().splitlines()[1:] if line]
-        steps, auc = max(((r[0], float(r[1])) for r in rows), key=lambda x: x[1])
-        checkpoint = (ROOT / "outputs").resolve() / f"evaluation_{e:03d}_{args.run}" / f"policy_{steps}.safetensors"
+        candidates = []
+        for run in args.runs:
+            tsv = results / f"curve_evaluation_{e:03d}_{run}.tsv"
+            if not tsv.exists():
+                continue
+            for line in tsv.read_text().splitlines()[1:]:
+                if line:
+                    r = line.split("\t")
+                    candidates.append((float(r[1]), r[0], run, tsv))
+        if not candidates:
+            raise FileNotFoundError(f"episode {e}: no evaluated checkpoints for runs {args.runs}")
+        auc, steps, run, tsv = max(candidates)
+        rows = candidates
+        checkpoint = (ROOT / "outputs").resolve() / f"evaluation_{e:03d}_{run}" / f"policy_{steps}.safetensors"
         if not checkpoint.exists():
             raise FileNotFoundError(checkpoint)
         checkpoints[str(e)] = str(checkpoint)
         rollout = tsv.with_suffix("") / steps
         shutil.copy(f"{rollout}.parquet", out / "rollouts" / f"episode_{e:06d}.parquet")
         shutil.copy(f"{rollout}.metrics.json", out / "rollouts" / f"episode_{e:06d}.json")
-        print(f"episode {e:3d}: {len(rows):2d} checkpoints, best {int(steps) // 1_000_000:3d}M "
+        print(f"episode {e:3d}: {len(rows):2d} checkpoints, best {run} {int(steps) // 1_000_000:3d}M "
               f"(AUC vs reconstruction {auc:.3f}), {len(objects)} mesh(es)")
     (out / "checkpoints.json").write_text(json.dumps(checkpoints, indent=1) + "\n")
     print(f"wrote {out}")

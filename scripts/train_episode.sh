@@ -12,11 +12,12 @@
 # Slower playback (the stock recipe's 0.5x) with one control step per video frame:
 #   SPEED=0.5 FPS=$(scripts/playback_fps.py <frames> 0.5) SUBSTEPS=10 scripts/train_episode.sh ...
 # FPS must make the loader produce exactly one sample per source frame (see playback_fps.py);
+# SEED (default 42) sets reset.seed, e.g. SEED=43 for a second run of an episode.
 # SUBSTEPS=10 keeps the physics step at its 1x size while each control step covers twice the time.
 set -euo pipefail
 SPLIT=${1:?split}; EP=${2:?episode}; RUN=${3:?run name}; shift 3
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SEQ="t3_${SPLIT}_$(printf %06d "$EP")"
+SEQ=${MOTION_SEQ:-"t3_${SPLIT}_$(printf %06d "$EP")"}  # MOTION_SEQ selects a motion variant
 PARQUET_DIR="$(readlink -f "$ROOT/motion")/processed/sequence_id=${SEQ}/robot_name=sharpa_wave"
 [[ -d "$PARQUET_DIR" ]] || { echo "missing $PARQUET_DIR" >&2; exit 1; }
 TAG="${SPLIT}_$(printf %03d "$EP")_${RUN}"
@@ -26,4 +27,4 @@ mkdir -p "$OUT"
   "task.parquet='${PARQUET_DIR}'" sim.fps="${FPS:-20.254119873046875}" task.motion_speed="${SPEED:-1.0}" \
   sim.substeps="${SUBSTEPS:-5}" \
   scene.world_count=1024 training.replay.capacity=1000000 \
-  reset.seed=42 logging.mode=disabled output_dir="$OUT" "$@"
+  reset.seed="${SEED:-42}" logging.mode=disabled output_dir="$OUT" "$@"
