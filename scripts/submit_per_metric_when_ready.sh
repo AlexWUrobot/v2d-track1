@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$ROOT/../video_to_data"
 KIT="$ROOT/../v2d_submission_kit_v2/v2d_submission_kit"
 RES="$(readlink -f "$ROOT/results")"
-EPISODES=(19 20 14 30 28 1 10 8 25)
+read -ra EPISODES <<< "${EPISODES:-19 20 14 30 28 1 10 8 25}"  # override, e.g. EPISODES="19 20"
 RUNS=(full250 seed43 seed44 light50g)
 log() { echo "=== $(date '+%F %T') $*"; }
 
