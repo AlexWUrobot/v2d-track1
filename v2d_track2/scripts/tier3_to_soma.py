@@ -87,6 +87,29 @@ def soma_inversion(verts_cm: torch.Tensor, shape: np.ndarray, scales: np.ndarray
             "error_cm": float(torch.cat(errs).mean())}
 
 
+def clean_object(pose: np.ndarray, median: int, sigma: float) -> np.ndarray:
+    """Remove CARI4D's frame-to-frame shake from the object path, from the reconstruction alone.
+
+    A median filter on position removes single-frame spikes, then a Gaussian on position and on
+    hemisphere-aligned quaternions smooths the rest. median 15 / sigma 5 brings the mean jitter to
+    the clean multi-view captions' level (0.08 vs 0.07 cm/frame^2). A jump filter (v2d_track3) cut
+    real fast motion such as a bat swing, and a contact-gated stationarity prior held carried objects
+    still because the reconstructed hands sit several cm off them; both made the path worse.
+    """
+    from scipy.ndimage import gaussian_filter1d, median_filter
+
+    out = pose.copy()
+    pos = median_filter(pose[:, :3, 3], size=(median, 1), mode="nearest")
+    out[:, :3, 3] = gaussian_filter1d(pos, sigma, axis=0, mode="nearest")
+    q = Rotation.from_matrix(pose[:, :3, :3]).as_quat()
+    for t in range(1, len(q)):                      # one hemisphere, so averaging is meaningful
+        if q[t] @ q[t - 1] < 0:
+            q[t] = -q[t]
+    q = gaussian_filter1d(q, sigma, axis=0, mode="nearest")
+    out[:, :3, :3] = Rotation.from_quat(q / np.linalg.norm(q, axis=1, keepdims=True)).as_matrix()
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--episode", type=int, required=True)
@@ -98,6 +121,11 @@ def main() -> None:
                     / "robotic_grounding/source/robotic_grounding/robotic_grounding/assets/body_models/soma")
     ap.add_argument("--out", type=Path, required=True, help="work/tier3")
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--clean", action="store_true", help="median + Gaussian smoothing of the object path")
+    ap.add_argument("--median", type=int, default=15, help="median filter on object position, frames")
+    ap.add_argument("--sigma", type=float, default=5.0, help="Gaussian smoothing of the object path, frames")
+    ap.add_argument("--align-first-frame", type=Path, metavar="TIER1_ROOT",
+                    help="translate the scene so the object's first visible frame matches Tier 1 (allowed for Tier 3)")
     args = ap.parse_args()
 
     ep = args.episode
@@ -122,6 +150,20 @@ def main() -> None:
     verts = mhr_vertices_cm(args.mhr_model, rec["pose"], rec["scales"], rec["shape"])
     Qs = torch.as_tensor(F @ Q @ F, dtype=torch.float32)
     verts = verts @ Qs.T
+    if args.clean:
+        pose = clean_object(pose, args.median, args.sigma)
+    shift = np.zeros(3)
+    if args.align_first_frame:
+        # Organisers' ruling for Tier 3: a rigid alignment to the first frame of the Tier 1 trajectory
+        # is allowed. Only the translation is used: CARI4D's first-frame rotation of symmetric objects
+        # is often far off, and rotating the whole scene by it made the paths worse (70 vs 39 cm MPPE).
+        import pyarrow.parquet as pq
+        clean = np.asarray(pq.read_table(args.align_first_frame / f"data/chunk-000/episode_{ep:06d}.parquet",
+                                         columns=["observation.object.pose"]).column(0).to_pylist())
+        first = int(np.argmax(np.linalg.norm(clean[:, 3:], axis=1) > 1e-6))   # first visible frame
+        shift = clean[first, :3] - pose[first, :3, 3]
+        pose[:, :3, 3] += shift
+        verts = verts + torch.as_tensor(F @ shift * 100.0, dtype=verts.dtype)   # same shift, SOMA world cm
     soma = soma_inversion(verts, rec["shape"], rec["scales"], rec["pose"][:, 130:136], args.soma_root, args.device)
 
     dst = args.out / "soma_raw" / meta["sequence_id"]
@@ -135,7 +177,10 @@ def main() -> None:
     np.save(dst / "poses.npy", pose)
     shutil.copyfile(args.tier_root / meta["ground_plane"], dst / "ground_plane.json")
     shutil.copyfile(args.tier_root / meta["mesh"], dst / "reconstructed_mesh" / "output_aligned.glb")
-    (dst / "episode.json").write_text(json.dumps({**meta, "source": "tier3_cari4d", "soma_inversion_error_cm": soma["error_cm"]}, indent=2))
+    (dst / "episode.json").write_text(json.dumps({**meta, "source": "tier3_cari4d", "soma_inversion_error_cm": soma["error_cm"],
+                                                  "cleaned": {"median": args.median, "sigma": args.sigma} if args.clean else None,
+                                                  "first_frame_shift_m": shift.tolist()},
+                                                 indent=2))
 
     ref = args.out / "frame_references"
     ref.mkdir(parents=True, exist_ok=True)
