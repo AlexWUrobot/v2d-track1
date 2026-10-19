@@ -1,3 +1,4 @@
 work/
 *.csv
 *.receipt.json
+__pycache__/
