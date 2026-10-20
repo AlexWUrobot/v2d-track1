@@ -110,6 +110,50 @@ def clean_object(pose: np.ndarray, median: int, sigma: float) -> np.ndarray:
     return out
 
 
+HAND_SPEC = Path(__file__).resolve().parents[2] / \
+    "reconstruction/modules/v2d_cari4d/lib/cari4d/lib_mhr/assets/mhr_hand_surface_spec.npz"
+
+
+def snap_object(pose: np.ndarray, hands_cv: np.ndarray, surface: np.ndarray, reach_m: float = 0.20,
+                moving_m: float = 0.03, blend: float = 8.0) -> tuple[np.ndarray, dict]:
+    """Translate the object onto the nearer hand while it is being moved, so a robot can carry it.
+
+    CARI4D places the hands several cm (often more) off a carried object; trained on that, policies
+    learn to swat at an object that seems to move by itself. During grasp segments (the object's own
+    path moves more than `moving_m` within half a second and a hand is within `reach_m`) the object is
+    shifted by the closest hand-to-surface vector; the shift is Gaussian-blended so it ramps in and
+    out, and is zero outside grasps. hands_cv: (T, 2, H, 3) hand surface vertices, OpenCV world (m).
+    """
+    from scipy.ndimage import gaussian_filter1d, median_filter
+    from scipy.spatial import cKDTree
+
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "v2d_track3" / "scripts"))
+    from stationarity import PriorConfig, pad_and_fill
+
+    T = len(pose)
+    vec, gap = np.zeros((T, 3)), np.full(T, np.inf)
+    for t in range(T):
+        tree = cKDTree(surface @ pose[t, :3, :3].T + pose[t, :3, 3])
+        for side in range(2):
+            dist, idx = tree.query(hands_cv[t, side])
+            i = int(np.argmin(dist))
+            if dist[i] < gap[t]:
+                gap[t] = dist[i]
+                vec[t] = hands_cv[t, side, i] - tree.data[idx[i]]
+    med = median_filter(pose[:, :3, 3], size=(15, 1), mode="nearest")
+    half = 7
+    travel = np.zeros(T)
+    travel[half:T - half] = np.linalg.norm(med[2 * half:] - med[:T - 2 * half], axis=1)
+    grasp = pad_and_fill((travel > moving_m) & (gap < reach_m), PriorConfig(pad_frames=5, min_still_frames=10))
+    shift = np.where(grasp[:, None], vec, 0.0)
+    shift = gaussian_filter1d(shift, blend, axis=0, mode="nearest")
+    out = pose.copy()
+    out[:, :3, 3] += shift
+    return out, {"grasp_frames": int(grasp.sum()), "gap_median_cm": float(np.median(gap) * 100),
+                 "shift_mean_cm": float(np.linalg.norm(shift, axis=1)[grasp].mean() * 100) if grasp.any() else 0.0}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--episode", type=int, required=True)
@@ -124,6 +168,7 @@ def main() -> None:
     ap.add_argument("--clean", action="store_true", help="median + Gaussian smoothing of the object path")
     ap.add_argument("--median", type=int, default=15, help="median filter on object position, frames")
     ap.add_argument("--sigma", type=float, default=5.0, help="Gaussian smoothing of the object path, frames")
+    ap.add_argument("--snap", action="store_true", help="move the object onto the nearer hand while it is carried")
     ap.add_argument("--align-first-frame", type=Path, metavar="TIER1_ROOT",
                     help="translate the scene so the object's first visible frame matches Tier 1 (allowed for Tier 3)")
     args = ap.parse_args()
@@ -164,6 +209,11 @@ def main() -> None:
         shift = clean[first, :3] - pose[first, :3, 3]
         pose[:, :3, 3] += shift
         verts = verts + torch.as_tensor(F @ shift * 100.0, dtype=verts.dtype)   # same shift, SOMA world cm
+    snap = None
+    if args.snap:
+        idx = np.load(HAND_SPEC)["vertex_indices"]                               # (2, H) left, right
+        hands_cv = (verts[:, idx.reshape(-1)].numpy() / 100.0) @ F.T             # SOMA world cm -> OpenCV m
+        pose, snap = snap_object(pose, hands_cv.reshape(T, 2, -1, 3), released)
     soma = soma_inversion(verts, rec["shape"], rec["scales"], rec["pose"][:, 130:136], args.soma_root, args.device)
 
     dst = args.out / "soma_raw" / meta["sequence_id"]
@@ -179,7 +229,7 @@ def main() -> None:
     shutil.copyfile(args.tier_root / meta["mesh"], dst / "reconstructed_mesh" / "output_aligned.glb")
     (dst / "episode.json").write_text(json.dumps({**meta, "source": "tier3_cari4d", "soma_inversion_error_cm": soma["error_cm"],
                                                   "cleaned": {"median": args.median, "sigma": args.sigma} if args.clean else None,
-                                                  "first_frame_shift_m": shift.tolist()},
+                                                  "first_frame_shift_m": shift.tolist(), "snap": snap},
                                                  indent=2))
 
     ref = args.out / "frame_references"

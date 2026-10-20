@@ -4,7 +4,8 @@
 # references to Tier 1's first frame (Tier 3), pack, dry run, and upload only if the local score beats
 # the current submission (AUC, SP-SR or MP-SR higher, or MPPE lower).
 #
-#   COMMIT_URL=... BEST="0.0488 0.0333 0.0333 86.66" scripts/finalize_split.sh tier3_clean <local-pid> <remote-pid>
+#   COMMIT_URL=... BEST="0.0488 0.0333 0.0333 86.66" [MIX_VARIANTS="work/tier3 work/tier3_clean"] \
+#     scripts/finalize_split.sh tier3_snap <local-pid> <remote-pid>
 set -uo pipefail
 TAG=${1:?tag}; LOCAL_PID=${2:?}; REMOTE_PID=${3:?}
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,9 +30,16 @@ if [[ $TIER == tier3 ]]; then
     --tier1 "$DATASET/track_2/tier_1_multiview_caption" --out "$WORK/frame_references_aligned" > /dev/null
   REFS="$WORK/frame_references_aligned"
 fi
+RESULTS="$WORK/results"
+if [[ -n "${MIX_VARIANTS:-}" ]]; then
+  # per episode, keep whichever variant's policy tracks its own input best (mix_variants.py)
+  "$KIT/.venv/bin/python" "$ROOT/scripts/mix_variants.py" --variants $MIX_VARIANTS "$WORK" \
+    --refs "$(basename "$REFS")" --out "$WORK/mix"
+  RESULTS="$WORK/mix/results"; REFS="$WORK/mix/$(basename "$REFS")"
+fi
 CSV="$WORK/track2_${TAG}.csv"
 cd "$KIT"
-.venv/bin/python tools/pack_submission.py --track "track_2_$TIER" --results "$WORK/results" --dataset-root "$DATASET" \
+.venv/bin/python tools/pack_submission.py --track "track_2_$TIER" --results "$RESULTS" --dataset-root "$DATASET" \
   --frame-references "$REFS" --code-commit "$COMMIT_URL" --skip-crosscheck -o "$CSV" > "$WORK/pack.log" 2>&1 \
   || { echo "pack failed"; tail -5 "$WORK/pack.log"; exit 1; }
 LINE=$(grep "locally computed" "$WORK/pack.log"); echo "$LINE"
