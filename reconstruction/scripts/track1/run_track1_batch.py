@@ -581,12 +581,15 @@ def run(episodes: list[dict], only: list[int] | None, detections_name: str = "de
 
 
 def main() -> None:
+    global WORK, SUBMISSION
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("phase", choices=["detect", "run"])
     ap.add_argument("--dataset", type=Path, required=True, help="the downloaded track_1 folder")
     ap.add_argument("--episodes", type=int, nargs="*", help="only these episode indexes")
     ap.add_argument("--detections", default="detections.json", help="detections file written by detect, read by run")
+    ap.add_argument("--work", type=Path, default=WORK, help="work folder (e.g. a separate one for validation runs)")
     args = ap.parse_args()
+    WORK, SUBMISSION = args.work, args.work / "submission_episodes"
     episodes = load_episodes(args.dataset)
     if args.episodes:   # detect on a subset writes only those episodes: use a separate --detections file
         episodes = [e for e in episodes if e["index"] in args.episodes]
