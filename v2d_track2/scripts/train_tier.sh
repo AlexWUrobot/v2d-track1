@@ -9,7 +9,8 @@
 # STEPS must be a multiple of WORLDS; the curriculum is rescaled to it (see THRESHOLDS below).
 # Ground-only episodes ship an empty support stage,
 # which FlashCHORD rejects, so they train with scene.support=false.
-# Output: work/<tag>/${RUN:-train}/ep<NN>/policy_<STEPS>.safetensors (+ train.log); CKPTS checkpoints per run (default 4)
+# Output: work/<tag>/${RUN:-train}/ep<NN>/policy_<STEPS>.safetensors (+ train.log); CKPTS checkpoints per run (default 4).
+# EXTRA_OVERRIDES: more Hydra overrides, e.g. objective weights for every curriculum stage.
 set -euo pipefail
 TAG=${1:?tag, e.g. tier1}; shift
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,7 +46,7 @@ for EP in "${EPISODES[@]}"; do
     scene.world_count="$WORLDS" training.replay.capacity="$REPLAY" training.replay.minimum_size=$((WORLDS * 200)) \
     training.total_environment_steps="$STEPS" training.checkpoint.save_interval_environment_steps=$((STEPS / ${CKPTS:-4} / WORLDS * WORLDS)) \
     "curriculum.thresholds=$THRESHOLDS" \
-    reset.seed="$SEED" logging.mode=disabled output_dir="$OUT" > "$OUT/train.log" 2>&1 \
+    reset.seed="$SEED" logging.mode=disabled output_dir="$OUT" ${EXTRA_OVERRIDES:-} > "$OUT/train.log" 2>&1 \
     || { echo "ep $EP: training failed, see $OUT/train.log" >&2; continue; }
   echo "$(date +%T) ep $EP: done"
 done
