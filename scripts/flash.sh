@@ -21,6 +21,9 @@ COMMON=(--runtime=nvidia --gpus "device=${GPU:-0}" --network host --user "$(id -
   -v "${V2D_RG}/flash_chord:/workspace" -v "${V2D_RG}/source/robotic_grounding/robotic_grounding/assets:/v2d/assets:ro"
   -v "${ROOT}:${ROOT}" -v /data:/data -v "${IDMAP}/passwd:/etc/passwd:ro" -v "${IDMAP}/group:/etc/group:ro"
   -w /workspace --entrypoint /bin/bash)
+# CUDA_COMPAT=1: the image's CUDA 13 forward-compat libcuda, for hosts whose driver is older (the Brev
+# L40S has 565; datacenter GPUs only).
+[[ -n "${CUDA_COMPAT:-}" ]] && COMMON+=(-e LD_LIBRARY_PATH=/usr/local/cuda/compat:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64)
 
 CMD=${1:?usage: flash.sh run|wait|exec}; shift
 case "${CMD}" in
