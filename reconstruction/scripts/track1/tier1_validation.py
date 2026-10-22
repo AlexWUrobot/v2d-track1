@@ -268,6 +268,29 @@ def cmd_gt(a) -> None:
 # --- score (container side) -----------------------------------------------------------------------
 
 
+def episode_metrics_gpu(ms, pred: dict, target: dict, frames: np.ndarray) -> dict[str, float]:
+    """ms.episode_metrics with its Chamfer series on the GPU (the kit's metric code takes torch tensors);
+    the acceleration part is the kit's own, unchanged, on the returned arrays."""
+    import torch
+    if not torch.cuda.is_available():
+        return ms.episode_metrics(pred, target, frames, None)
+    to = lambda d: {k: torch.as_tensor(v, dtype=torch.float64, device="cuda") for k, v in d.items()}
+    series = ms.mhr_table3_metric_series(to(pred), to(target), body_joint_indices=None)
+    series = {k: v.detach().cpu().numpy() if torch.is_tensor(v) else np.asarray(v) for k, v in series.items()}
+    transform = ms.fit_similarity_transform(pred["mhr_vertices"][0], target["mhr_vertices"][0])
+    pred_joints = ms._select_body_joints(ms.apply_similarity_transform(pred["mhr_joints"], transform), None)
+    target_joints = ms._select_body_joints(target["mhr_joints"], None)
+    pred_translation = ms.apply_similarity_transform(pred["object_translation"], transform)
+    acc_h, acc_o = [], []
+    for part in ms.stretches(frames):
+        acc_h.append(ms.acceleration_error_per_frame(pred_joints[part], target_joints[part]))
+        acc_o.append(ms.acceleration_error_per_frame(pred_translation[part], target["object_translation"][part]))
+    series["acc_h_cm"] = np.concatenate(acc_h) * 100.0
+    series["acc_o_cm"] = np.concatenate(acc_o) * 100.0
+    return {key: float(np.mean(value)) for key, value in series.items()}
+
+
+
 def cmd_score(a) -> None:
     import trimesh
     sys.path.insert(0, str(a.kit))
@@ -309,7 +332,7 @@ def cmd_score(a) -> None:
         frames = np.load(gt_npz)["scored_frames"]
         target, _ = arrays_for(gt_npz, frames, ep)
         pred, scene = arrays_for(pred_npz, frames, ep)
-        m = ms.episode_metrics(pred, target, frames, None)
+        m = episode_metrics_gpu(ms, pred, target, frames)
         m["interpenetration_cm"] = ms.episode_penetration(pred, scene, target)
         rows.append((ep, m))
         print(f"episode {ep:3d}: " + "  ".join(f"{k} {m[k]:.3f}" for k in ("cd_h_cm", "cd_o_cm", "acc_h_cm", "acc_o_cm",
