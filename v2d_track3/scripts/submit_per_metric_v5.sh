@@ -45,7 +45,8 @@ last_submitted() {
   [[ -n "$receipt" ]] && echo "$(dirname "$receipt")/checkpoints.json"
 }
 
-for spec in "auc add_auc" "sr spider_sr,maniptrans_sr" "mppe mppe_cm" "rpe rpe_cm"; do
+# AUC_METRICS=add_auc,cd_o_cm also uploads CD-O (v2d_submit extracts it from the pose file's meshes)
+for spec in "auc ${AUC_METRICS:-add_auc}" "sr spider_sr,maniptrans_sr" "mppe mppe_cm" "rpe rpe_cm"; do
   set -- $spec; SEL=$1; METRICS=${2//,/ }
   OUT="$RES/submission_${VERSION:-v5}_$SEL"
   # Look up the last submitted picks BEFORE prepare_submission clears $OUT (which may hold them).

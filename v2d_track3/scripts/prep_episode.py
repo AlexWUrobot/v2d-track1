@@ -3,7 +3,8 @@
 Undistorts ego_cam_a with its factory calibration and writes the result into the
 pipeline's AnyCalib cache slots, so `--undistort` reuses it and MoGe runs with the
 true intrinsics instead of estimating them. Also exports each object's scanned
-mesh to a textured OBJ for `--object_mesh`.
+mesh to a textured OBJ for `--object_mesh` (public split only: evaluation episodes must not use
+public scans, so their objects are reconstructed from the video by SAM3D).
 
 The ego device is mounted upside down (rotation_deg=180) and the released clips are
 upright, but the calibration already matches the released images: used as given, it
@@ -128,7 +129,9 @@ def main() -> None:
     prompts = json.loads((ROOT / "config/objects.json").read_text())["prompts"]
     objects = []
     for name in episode_objects(args.split, args.episode):
-        mesh = export_mesh(name, args.out_root / "meshes")
+        # Challenge rule: an evaluation submission must not depend on the public split, so evaluation
+        # episodes never get a public scan; every object is reconstructed from its own video (SAM3D).
+        mesh = export_mesh(name, args.out_root / "meshes") if args.split == "public" else None
         objects.append({"name": name, "prompt": prompts[name], "mesh": str(mesh) if mesh else None})
     manifest = {"split": args.split, "episode": args.episode, "video": str(video),
                 "camera": CAMERA, "intrinsics": intr, "objects": objects}
