@@ -11,16 +11,20 @@ KIT="$ROOT/../v2d_submission_kit_v2/v2d_submission_kit"
 RES="$(readlink -f "$ROOT/results")"
 RUNS="nopub nopub4k izz1e3 izz1e3s43"   # izz1e3*: spoon-only episodes 35-37, whose spoon mesh was always SAM3D
 declare -A WAIT=([1]=nopub4k [3]=nopub4k [5]=nopub4k [6]=nopub4k [8]=nopub4k [10]=nopub4k [14]=nopub4k
-                 [15]=nopub4k [16]=nopub4k [19]=nopub4k [20]=nopub [25]=nopub [28]=nopub [30]=nopub
-                 [32]=nopub [33]=nopub [38]=nopub [35]=izz1e3 [36]=izz1e3 [37]=izz1e3)
+                 [15]=nopub4k [16]=nopub4k [19]=nopub4k [20]=nopub [25]=nopub [28]=nopub [30]="nopub nopub4k"
+                 [32]=nopub [33]=nopub [38]="nopub nopub4k" [35]=izz1e3 [36]=izz1e3 [37]=izz1e3)  # any listed run
 log() { echo "=== $(date '+%F %T') $*"; }
 
 log "waiting for the compliant runs of ${#WAIT[@]} episodes"
 while true; do
   missing=()
   for ep in "${!WAIT[@]}"; do
-    tsv="$RES/curve_evaluation_$(printf %03d "$ep")_${WAIT[$ep]}.tsv"
-    [[ -f "$tsv" && $(($(wc -l < "$tsv") - 1)) -ge 25 ]] || missing+=("$ep")
+    done_ep=0
+    for run in ${WAIT[$ep]}; do
+      tsv="$RES/curve_evaluation_$(printf %03d "$ep")_${run}.tsv"
+      [[ -f "$tsv" && $(($(wc -l < "$tsv") - 1)) -ge 25 ]] && done_ep=1
+    done
+    (( done_ep )) || missing+=("$ep")
   done
   (( ${#missing[@]} == 0 )) && break
   echo "$(date '+%F %T') still training: ${missing[*]}"
