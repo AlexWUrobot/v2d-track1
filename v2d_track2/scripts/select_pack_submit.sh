@@ -12,7 +12,7 @@ KIT=$(cd "$ROOT/../../v2d_submission_kit" && pwd)
 DATASET=$(cd "$ROOT/../../video_to_data_challenge" && pwd)
 : "${COMMIT_URL:?}" "${BEST:?AUC SP-SR MP-SR MPPE of the current submission}" "${RUNS:?training runs to choose from}"
 while [[ -n "${WAIT_PID:-}" ]] && kill -0 "$WAIT_PID" 2>/dev/null; do sleep 120; done
-OUT=results_select_$(date +%m%d)
+OUT=results_select_$(date +%m%d_%H%M)   # unique per run: receipts must not collide
 "$KIT/.venv/bin/python" "$ROOT/scripts/select_seeds.py" --tag "$TAG" --runs $RUNS --base results_select --out "$OUT" | tail -2
 CSV="$ROOT/work/$TAG/track2_${TAG}_${OUT}.csv"
 cd "$KIT"
