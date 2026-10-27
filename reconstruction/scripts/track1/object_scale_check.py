@@ -31,15 +31,9 @@ from prep.mhr_depth_h5 import decode_depth_png_uint16  # noqa: E402
 MIN_FILL = 0.5
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--episode_dir", type=Path, required=True, help="data/track1/epNNN")
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--frames", type=int, default=40, help="frames sampled for the estimate")
-    args = ap.parse_args()
-
-    seq = next((args.episode_dir / "cari4d").iterdir()).name
-    W = args.episode_dir / "cari4d" / seq
+def episode_scale_ratio(episode_dir: Path, sample_frames: int = 40) -> dict:
+    seq = next((episode_dir / "cari4d").iterdir()).name
+    W = episode_dir / "cari4d" / seq
     fp = pickle.load(open(W / "foundationpose" / f"{seq}.pkl", "rb"))
     n = len(fp["frames"])
     poses = np.asarray(fp["fp_poses_cam"], np.float64).reshape(n, -1, 4, 4)[:, 0]
@@ -52,10 +46,10 @@ def main() -> None:
 
     ratios = []
     good = np.flatnonzero((np.nan_to_num(iou) >= 0.5) & (observed >= 300))
-    for i in good[:: max(1, len(good) // args.frames)]:
+    for i in good[:: max(1, len(good) // sample_frames)]:
         depth = decode_depth_png_uint16(np.asarray(depth_frames[i])).astype(np.float32) / 1000.0
-        obj = cv2.imread(str(args.episode_dir / "sam2_masks" / "1" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
-        person = cv2.imread(str(args.episode_dir / "sam2_masks" / "0" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
+        obj = cv2.imread(str(episode_dir / "sam2_masks" / "1" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
+        person = cv2.imread(str(episode_dir / "sam2_masks" / "0" / f"{i:06d}.png"), cv2.IMREAD_GRAYSCALE) > 0
         ys, xs = np.nonzero(obj)
         if len(xs) == 0 or obj.sum() / ((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1)) < MIN_FILL:
             continue   # thin outline: depth inside the mask is mostly background
@@ -71,6 +65,16 @@ def main() -> None:
     r = np.asarray(ratios)
     result = {"frames": int(len(r)), "ratio": float(np.median(r)) if len(r) else None,
               "iqr": [float(np.percentile(r, 25)), float(np.percentile(r, 75))] if len(r) else None}
+    return result
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--episode_dir", type=Path, required=True, help="data/track1/epNNN")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--frames", type=int, default=40, help="frames sampled for the estimate")
+    args = ap.parse_args()
+    result = episode_scale_ratio(args.episode_dir, args.frames)
     args.out.write_text(json.dumps(result, indent=1))
     print(f"scale check {args.episode_dir.name}: {result}")
 
