@@ -291,36 +291,43 @@ def episode_metrics_gpu(ms, pred: dict, target: dict, frames: np.ndarray) -> dic
 
 
 
-def cmd_score(a) -> None:
-    import trimesh
-    sys.path.insert(0, str(a.kit))
-    sys.path.insert(0, str(a.kit / "tools"))
+def kit_modules(kit: Path):
+    sys.path.insert(0, str(kit))
+    sys.path.insert(0, str(kit / "tools"))
     from v2dlb import mhr_submission as ms
     from v2dlb.mesh_budget import budget_mesh
+    return ms, budget_mesh
 
+
+def episode_arrays(ms, budget_mesh, body: TorchMHR, npz: Path, frames: np.ndarray, seed: int, budget=(4096, 4096)):
+    """The kit's per-episode arrays (what _to_frames builds from a submission) plus the scene for penetration."""
+    d = np.load(npz)
+    mesh_v, mesh_f = budget_mesh(Path(str(npz).replace(".npz", "_object.glb")), *budget)
+    mesh_f = mesh_f.astype(np.int64)
+    pose = np.asarray(d["pose"], float)[frames]
+    params = np.concatenate([pose, np.broadcast_to(d["scales"], (len(pose), 68))], 1)
+    vertices, joints = body(params, d["shape"])
+    R = np.asarray(d["object_rotation"], float)[frames]
+    t = np.asarray(d["object_translation"], float)[frames]
+    s = float(np.asarray(d["object_scale"]).reshape(()))
+    faces = ms._mesh_faces(mesh_f.astype(float), len(mesh_v))
+    local = ms.sample_mesh_surface(mesh_v, faces, len(body.roles["body"]), seed)
+    arrays = {"mhr_vertices": vertices[:, body.roles["alignment"]],
+              "mhr_joints": joints[:, list(ms.MHR_TABLE3_BODY_JOINT_INDICES)],
+              "human_surface_points": vertices[:, body.roles["body"]],
+              "object_surface_points": s * np.einsum("tij,pj->tpi", R, local) + t[:, None],
+              "object_translation": t}
+    scene = {"hands": vertices[:, np.concatenate([body.roles["left_hand"], body.roles["right_hand"]])],
+             "mesh_vertices": mesh_v, "mesh_faces": faces, "rotation": R, "translation": t, "scale": s,
+             "object_local": local}
+    return arrays, scene
+
+
+def cmd_score(a) -> None:
+    ms, budget_mesh = kit_modules(a.kit)
     budget = (4096, 4096) if a.mesh_budget is None else tuple(a.mesh_budget)
     body = TorchMHR(a.mhr_model)
-
-    def arrays_for(npz: Path, frames: np.ndarray, seed: int):
-        d = np.load(npz)
-        mesh_v, mesh_f = budget_mesh(Path(str(npz).replace(".npz", "_object.glb")), *budget)
-        mesh_f = mesh_f.astype(np.int64)
-        pose = np.asarray(d["pose"], float)[frames]
-        params = np.concatenate([pose, np.broadcast_to(d["scales"], (len(pose), 68))], 1)
-        vertices, joints = body(params, d["shape"])
-        R = np.asarray(d["object_rotation"], float)[frames]
-        t = np.asarray(d["object_translation"], float)[frames]
-        s = float(np.asarray(d["object_scale"]).reshape(()))
-        faces = ms._mesh_faces(mesh_f.astype(float), len(mesh_v))
-        local = ms.sample_mesh_surface(mesh_v, faces, len(body.roles["body"]), seed)
-        arrays = {"mhr_vertices": vertices[:, body.roles["alignment"]],
-                  "mhr_joints": joints[:, list(ms.MHR_TABLE3_BODY_JOINT_INDICES)],
-                  "human_surface_points": vertices[:, body.roles["body"]],
-                  "object_surface_points": s * np.einsum("tij,pj->tpi", R, local) + t[:, None],
-                  "object_translation": t}
-        scene = {"hands": vertices[:, np.concatenate([body.roles["left_hand"], body.roles["right_hand"]])],
-                 "mesh_vertices": mesh_v, "mesh_faces": faces, "rotation": R, "translation": t, "scale": s}
-        return arrays, scene
+    arrays_for = lambda npz, frames, seed: episode_arrays(ms, budget_mesh, body, npz, frames, seed, budget)
 
     rows = []
     for gt_npz in sorted((a.work / "gt").glob("episode_*.npz")):
@@ -345,28 +352,194 @@ def cmd_score(a) -> None:
             a.out.write_text(json.dumps({"pred": str(a.pred), "mean": mean, "episodes": {str(e): m for e, m in rows}}, indent=1))
 
 
+# --- decompose (container side) -------------------------------------------------------------------
+#
+# CD-H and CD-O are taken after one Sim(3) fitted on the human at the first scored frame. Each row below removes
+# one error source (re-fitting that transform, or swapping in one true quantity) and re-measures the Chamfer
+# distance, so the drop from the official number is that source's share. Points are rows: x' = s * x @ R + t.
+
+
+def sim3_batch(src, dst):
+    """Umeyama per batch item, the kit's fit_similarity_transform convention: dst ~ s * src @ R + t."""
+    import torch
+    ms_, md = src.mean(1, keepdim=True), dst.mean(1, keepdim=True)
+    xs, xd = src - ms_, dst - md
+    u, sv, vh = torch.linalg.svd(xs.transpose(1, 2) @ xd)
+    corr = torch.ones_like(sv)
+    corr[:, -1] = torch.sign(torch.linalg.det(u @ vh))
+    R = (u * corr[:, None]) @ vh
+    s = (sv * corr).sum(-1) / (xs * xs).sum((1, 2))
+    t = md[:, 0] - s[:, None] * (ms_[:, 0, None] @ R)[:, 0]
+    return s, R, t
+
+
+def sim3_apply(x, s, R, t):
+    """x (T, N, 3) with one transform per frame (s (T,), R (T,3,3), t (T,3)) or one for all (batch of 1)."""
+    return s[:, None, None] * (x @ R) + t[:, None]
+
+
+def chamfer_series(p, g, batch: int = 8):
+    """The kit's symmetric Chamfer per frame (mean nearest distance both ways, metres), in float32."""
+    import torch
+    out = []
+    for i in range(0, len(p), batch):
+        c = g[i:i + batch].mean(1, keepdim=True)                 # centred, so float32 keeps millimetres
+        d = torch.cdist((p[i:i + batch] - c).float(), (g[i:i + batch] - c).float())
+        out.append(d.min(2).values.mean(1) + d.min(1).values.mean(1))
+    return torch.cat(out).double()
+
+
+def shape_register(src, dst, similarity: bool, iters: int = 40):
+    """ICP of one centred point set onto another from the 24 axis-aligned rotations; the best Chamfer and its
+    transform. Measures how far the predicted mesh's shape is from the true one, whatever the pose."""
+    import itertools
+    import torch
+    inits = []
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product((1.0, -1.0), repeat=3):
+            m = torch.zeros(3, 3, dtype=src.dtype)
+            m[range(3), perm] = torch.tensor(signs, dtype=src.dtype)
+            if torch.linalg.det(m) > 0:
+                inits.append(m)
+    best = (float("inf"), None, None)
+    for R in inits:
+        s = torch.ones(1, dtype=src.dtype)
+        for _ in range(iters):
+            moved = s * src @ R
+            nn = torch.cdist(moved.float(), dst.float()).argmin(1)
+            s_, R_, _ = sim3_batch(src[None], dst[nn][None])
+            R, s = R_[0], (s_ if similarity else s)
+        cd = float(chamfer_series((s * src @ R)[None], dst[None])[0])
+        if cd < best[0]:
+            best = (cd, float(s), R)
+    return best
+
+
+def rotation_angle_deg(Ra, Rb):
+    import torch
+    c = ((Ra.transpose(-1, -2) @ Rb).diagonal(dim1=-2, dim2=-1).sum(-1) - 1) / 2
+    return torch.rad2deg(torch.arccos(c.clamp(-1, 1)))
+
+
+def episode_decompose(ms, budget_mesh, body, gt_npz: Path, pred_npz: Path, ep: int) -> dict[str, float]:
+    import torch
+    frames = np.load(gt_npz)["scored_frames"]
+    target, tscene = episode_arrays(ms, budget_mesh, body, gt_npz, frames, ep)
+    pred, pscene = episode_arrays(ms, budget_mesh, body, pred_npz, frames, ep)
+    T = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float64)
+    Ap, Ag = T(pred["mhr_vertices"]), T(target["mhr_vertices"])
+    Hp, Hg = T(pred["human_surface_points"]), T(target["human_surface_points"])
+    Op, Og = T(pred["object_surface_points"]), T(target["object_surface_points"])
+    n = len(frames)
+    r = {"frames": float(n)}
+
+    # the official transform, from the first scored frame
+    s0, R0, t0 = sim3_batch(Ap[:1], Ag[:1])
+    official = lambda x: sim3_apply(x, s0.expand(len(x)), R0.expand(len(x), 3, 3), t0.expand(len(x), 3))
+    Ha, Oa, Aa = official(Hp), official(Op), official(Ap)
+    r["cd_h"] = chamfer_series(Ha, Hg).mean().item() * 100
+    r["cd_o"] = chamfer_series(Oa, Og).mean().item() * 100
+    r["sim3_scale"] = s0.item()
+
+    # human: (1) the best single transform over the whole episode instead of the first frame's
+    sg, Rg, tg = sim3_batch(Ap.reshape(1, -1, 3), Ag.reshape(1, -1, 3))
+    glob = lambda x: sim3_apply(x, sg.expand(n), Rg.expand(n, 3, 3), tg.expand(n, 3))
+    r["cd_h|best_one_sim3"] = chamfer_series(glob(Hp), Hg).mean().item() * 100
+    r["cd_o|best_one_sim3"] = chamfer_series(glob(Op), Og).mean().item() * 100
+    # (2) first-frame transform, then each frame's body moved onto the true body's centre (root drift removed)
+    shift = (Ag.mean(1) - Aa.mean(1))[:, None]
+    r["root_err_cm_first"] = shift[0].norm().item() * 100
+    r["root_err_cm_mean"] = shift.norm(dim=-1).mean().item() * 100
+    r["cd_h|root_fixed"] = chamfer_series(Ha + shift, Hg).mean().item() * 100
+    r["cd_o|root_fixed"] = chamfer_series(Oa + shift, Og).mean().item() * 100
+    # (3) a transform per frame: what is left is body pose and shape; the object then carries only its error
+    #     relative to the body
+    sf, Rf, tf = sim3_batch(Ap, Ag)
+    r["cd_h|per_frame_sim3"] = chamfer_series(sim3_apply(Hp, sf, Rf, tf), Hg).mean().item() * 100
+    r["cd_o|per_frame_sim3"] = chamfer_series(sim3_apply(Op, sf, Rf, tf), Og).mean().item() * 100
+    r["body_rot_drift_deg_mean"] = rotation_angle_deg(Rf, R0.expand(n, 3, 3)).mean().item()
+    r["body_scale_drift_mean"] = (sf / s0 - 1).abs().mean().item()
+
+    # object: (4) placed at the true centre each frame (shape, size and rotation errors remain)
+    oshift = (Og.mean(1) - Oa.mean(1))[:, None]
+    r["obj_pos_err_cm_first"] = oshift[0].norm().item() * 100
+    r["obj_pos_err_cm_mean"] = oshift.norm(dim=-1).mean().item() * 100
+    r["obj_pos_err_cm_rel_body"] = (Og.mean(1) - sim3_apply(Op, sf, Rf, tf).mean(1)).norm(dim=-1).mean().item() * 100
+    r["cd_o|pos_fixed"] = chamfer_series(Oa + oshift, Og).mean().item() * 100
+    # (5) the true object at our centre: only the position error remains
+    r["cd_o|only_pos_err"] = chamfer_series(Og - oshift, Og).mean().item() * 100
+
+    # (6) shape alone: our mesh, at the size the transform gives it, registered onto the true mesh
+    lp = T(pscene["object_local"]) * pscene["scale"] * s0.item()
+    lg = T(tscene["object_local"])
+    lp, lg = lp - lp.mean(0), lg - lg.mean(0)
+    rms = lambda x: x.norm(dim=-1).pow(2).mean().sqrt().item()
+    r["obj_size_ratio"] = rms(lp) / rms(lg)
+    cd_rigid, _, A = shape_register(lp, lg, similarity=False)
+    cd_scaled, best_s, _ = shape_register(lp, lg, similarity=True)
+    r["cd_o|shape_rigid"], r["cd_o|shape_scaled"] = cd_rigid * 100, cd_scaled * 100
+    r["obj_best_scale"] = best_s
+    # (7) true rotation (through the registration A) at our position: shape, size and position errors remain
+    Rp = R0[0].T @ T(pscene["rotation"])                         # our object rotation in the aligned world
+    Rt = T(tscene["rotation"])
+    rot_true = torch.einsum("tij,pj->tpi", Rt, lp @ A)         # our shape, posed by the true rotation
+    r["cd_o|rot_fixed"] = chamfer_series(rot_true + Oa.mean(1)[:, None], Og).mean().item() * 100
+    # rotation error angle, our rotation against the true one composed with the registration (meaningless for
+    # symmetric objects; the Chamfer rows are not)
+    ang = rotation_angle_deg(Rp, Rt @ A.T[None])
+    r["obj_rot_err_deg_median"] = ang.median().item()
+    r["obj_rot_err_gt90_frac"] = (ang > 90).double().mean().item()
+    return r
+
+
+def cmd_decompose(a) -> None:
+    ms, budget_mesh = kit_modules(a.kit)
+    body = TorchMHR(a.mhr_model)
+    rows = {}
+    for gt_npz in sorted((a.work / "gt").glob("episode_*.npz")):
+        ep = int(gt_npz.stem[8:])
+        pred_npz = a.pred / gt_npz.name
+        if (a.episodes and ep not in a.episodes) or not pred_npz.exists():
+            continue
+        rows[ep] = r = episode_decompose(ms, budget_mesh, body, gt_npz, pred_npz, ep)
+        print(f"episode {ep}:")
+        for k, v in r.items():
+            print(f"  {k:28s} {v:8.3f}")
+        sys.stdout.flush()
+    if rows:
+        keys = next(iter(rows.values())).keys()
+        mean = {k: float(np.mean([r[k] for r in rows.values()])) for k in keys}
+        print(f"MEAN over {len(rows)}:")
+        for k, v in mean.items():
+            print(f"  {k:28s} {v:8.3f}")
+        if a.out:
+            a.out.write_text(json.dumps({"pred": str(a.pred), "mean": mean, "episodes": {str(e): r for e, r in rows.items()}},
+                                        indent=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("export", "dataset", "gt", "score"):
+    for name in ("export", "dataset", "gt", "score", "decompose"):
         p = sub.add_parser(name)
         p.add_argument("--work", type=Path, required=True)
         p.add_argument("--episodes", type=int, nargs="*")
         if name in ("export", "dataset"):
             p.add_argument("--tier", type=Path, required=True, help="track_2/tier_1_multiview_caption")
-        if name in ("gt", "score"):
+        if name in ("gt", "score", "decompose"):
             p.add_argument("--kit", type=Path, required=True, help="v2d_submission_kit folder")
             p.add_argument("--mhr-model", type=Path, required=True)
         if name == "gt":
             p.add_argument("--soma-assets", type=Path, required=True, help="robotic_grounding .../assets/body_models/soma")
             p.add_argument("--model-batch", type=int, default=None,
                            help="mesh_to_mhr_params.py --model-batch: smaller uses less GPU memory (e.g. next to pipeline runs)")
-        if name == "score":
+        if name in ("score", "decompose"):
             p.add_argument("--pred", type=Path, required=True, help="folder of Track 1 episode NPZs + _object meshes")
-            p.add_argument("--mesh-budget", type=int, nargs=2, default=None, help="faces vertices (default 4096 4096, the Track 1 sample)")
             p.add_argument("--out", type=Path, default=None, help="write the scores as JSON")
+        if name == "score":
+            p.add_argument("--mesh-budget", type=int, nargs=2, default=None, help="faces vertices (default 4096 4096, the Track 1 sample)")
     a = ap.parse_args()
-    {"export": cmd_export, "dataset": cmd_dataset, "gt": cmd_gt, "score": cmd_score}[a.cmd](a)
+    {"export": cmd_export, "dataset": cmd_dataset, "gt": cmd_gt, "score": cmd_score, "decompose": cmd_decompose}[a.cmd](a)
 
 
 if __name__ == "__main__":
