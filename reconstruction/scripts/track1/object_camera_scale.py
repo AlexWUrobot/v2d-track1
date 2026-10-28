@@ -7,6 +7,9 @@ about the camera centre leaves its image unchanged, so the video alone does not 
 and on the validation episodes the CD-O-optimal k is its square root (episode 5: ratio 0.906, best k 0.95;
 episode 7: 0.896, 0.955). The ratio is measured on the episode's final CARI4D run, as the batch's own check may
 predate a rescale. Episodes without a usable ratio (fewer than MIN_FRAMES frames) are copied unchanged.
+On 14 validation episodes the ratio is only reliable when it calls for a large correction: below 0.95, CD-O
+14.12 -> 12.51; applied everywhere, 12.87 (episode 13: ratio 0.959, yet its object needs to move away, k 1.06).
+--max-ratio leaves episodes whose ratio is at or above it unchanged.
 Predictions are in camera coordinates.
 
     python scripts/track1/object_camera_scale.py --work data/track1 --pred data/track1/submission_episodes --out <folder>
@@ -34,6 +37,7 @@ def main() -> None:
     ap.add_argument("--pred", type=Path, required=True, help="folder of Track 1 episode NPZs + _object meshes")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--power", type=float, default=0.5, help="k = ratio ** power")
+    ap.add_argument("--max-ratio", type=float, help="only rescale episodes whose ratio is below this")
     ap.add_argument("--episodes", type=int, nargs="*")
     args = ap.parse_args()
 
@@ -44,7 +48,10 @@ def main() -> None:
         if args.episodes and ep not in args.episodes:
             continue
         check = episode_scale_ratio(args.work / f"ep{ep:03d}")
-        k = check["ratio"] ** args.power if check["ratio"] is not None and check["frames"] >= MIN_FRAMES else 1.0
+        usable = check["ratio"] is not None and check["frames"] >= MIN_FRAMES
+        if usable and args.max_ratio is not None and check["ratio"] >= args.max_ratio:
+            usable = False
+        k = check["ratio"] ** args.power if usable else 1.0
         d = dict(np.load(npz))
         d["object_scale"] = np.float64(float(d["object_scale"]) * k)
         d["object_translation"] = d["object_translation"] * k
@@ -52,7 +59,7 @@ def main() -> None:
         shutil.copyfile(str(npz).replace(".npz", "_object.glb"), args.out / f"{npz.stem}_object.glb")
         report[ep] = {**check, "k": k}
         print(f"episode {ep}: ratio {check['ratio']} over {check['frames']} frames -> k {k:.3f}", flush=True)
-    (args.out / "camera_scale.json").write_text(json.dumps({"power": args.power, "episodes": report}, indent=1))
+    (args.out / "camera_scale.json").write_text(json.dumps({"power": args.power, "max_ratio": args.max_ratio, "episodes": report}, indent=1))
 
 
 if __name__ == "__main__":
