@@ -1,0 +1,2 @@
+FROM v2d_gvhmr
+RUN pip install --no-cache-dir transformers==4.56.2 accelerate
