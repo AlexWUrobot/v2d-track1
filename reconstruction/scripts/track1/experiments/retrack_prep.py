@@ -35,7 +35,7 @@ for ep in args.episodes:
         "cari4d_before_scale_check", "submission_preview.mp4", "foundationpose", "inference", "pipeline_report.json"))
     W = dst / "cari4d" / seq
     for stage in ("05_object_pose", "06_coconet", "07_refinement", "08_render"):
-        (W / ".stages" / f"{stage}.json").unlink()
+        (W / ".stages" / f"{stage}.json").unlink(missing_ok=True)   # absent if the stage never ran
     mesh_path = W / "export" / seq / "object_mesh" / "output_aligned.glb"
     scene = trimesh.load(mesh_path, force="scene", process=False)
     scene.apply_scale(s)                               # the aligned mesh is centred on its oriented-bounds origin
