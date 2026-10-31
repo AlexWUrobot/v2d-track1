@@ -3,12 +3,23 @@
 # run_track1_batch.py builds (run_inference, then cari4d_to_v2d_track1.py), from a folder laid out like
 # reconstruction/ (data/weights/{cari4d,mhr_official}, scripts/track1, the work folder).
 #   retrack_remote.sh <work> <episodes.tsv>      (tsv: episode, object, frames, refinement steps, refinement batch, task)
+# FP_SEED=<n> rotates FoundationPose's registration hypothesis grid by a seeded random rotation (same coverage, different
+# near-ties), which gives an independent draw on the same GPU type.
 set -uo pipefail
 work=$1
+extra=()
+if [ -n "${FP_SEED:-}" ]; then
+  est=/workspace/v2d_cari4d/lib/cari4d/estimater.py; patched="$PWD/$work/estimater_fp$FP_SEED.py"
+  docker run --rm --entrypoint cat v2d_cari4d:latest $est | sed '/^    ob_in_cams = self.rot_grid.clone()$/a\
+    fp_seed = int(os.environ.get("V2D_FP_SEED", "0"))\
+    if fp_seed: ob_in_cams[:, :3, :3] = torch.as_tensor(R.random(random_state=fp_seed).as_matrix(), device=ob_in_cams.device, dtype=ob_in_cams.dtype) @ ob_in_cams[:, :3, :3]' > "$patched"
+  grep -q V2D_FP_SEED "$patched" || { echo "FP_SEED patch did not apply"; exit 1; }
+  extra=(-e "V2D_FP_SEED=$FP_SEED" -v "$patched:$est:ro")
+fi
 while IFS=$'\t' read -r ep obj frames steps batch task; do
   seq=$(printf "episode_%06d" "$ep"); W=$(printf "%s/ep%03d" "$work" "$ep")
   echo "episode $ep ($obj, $frames frames)"
-  docker run --rm --runtime=nvidia --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONUNBUFFERED=1 \
+  docker run --rm --runtime=nvidia --gpus all --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONUNBUFFERED=1 "${extra[@]}" \
     -v "$PWD/$W:/data/video_path" -v "$PWD/$work/objects/$obj:/data/object_mesh_path" -v "$PWD/data/weights:/data/weights_path" \
     v2d_cari4d:latest python -m v2d.cari4d.lib.run_inference --video_path "/data/video_path/$seq.0.color.mp4" \
     --mask_h5_path "/data/video_path/${seq}_masks_k0.h5" --object_mesh_path /data/object_mesh_path/object_scaled_4k.glb \
