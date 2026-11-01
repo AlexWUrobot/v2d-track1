@@ -369,6 +369,8 @@ def main() -> None:
                                                      "for a flip keeps an upside-down final rest as tracked")
     ap.add_argument("--no_stabilise", dest="stabilise", action="store_false",
                     help="skip the occlusion / untouched-object priors (see stabilise_object)")
+    ap.add_argument("--human", choices=["refined", "input"], default="refined",
+                    help="the body after CoCoNet + contact refinement (default), or the refinement's input body")
     ap.add_argument("--smooth_sigma", type=float, default=2.0, help="temporal Gaussian sigma in frames; 0 disables")
     ap.add_argument("--video", type=Path, help="source video; with --preview writes an overlay of what is submitted")
     ap.add_argument("--object_masks", type=Path, help="SAM2 object mask folder; with --video, resolves rotations of "
@@ -382,6 +384,8 @@ def main() -> None:
 
     d = torch.load(args.refined, map_location="cpu", weights_only=False)
     pr = {k: np.asarray(v) for k, v in d["pr"].items()}
+    if args.human == "input":
+        pr.update({k: np.asarray(v) for k, v in d["in"].items() if k.startswith("mhr_")})
     frames = [int(m["src_frame"]) for m in d["frame_meta"]]
     if frames != list(range(len(frames))):
         raise SystemExit(f"refined.pth frames are not 0..T-1 video frames: {frames[:5]}...")
