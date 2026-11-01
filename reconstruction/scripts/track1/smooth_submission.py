@@ -56,6 +56,21 @@ def accel(x: np.ndarray) -> float:
     return float(np.linalg.norm(x[:-2] - 2 * x[1:-1] + x[2:], axis=-1).mean()) if len(x) > 2 else 0.0
 
 
+def smooth_episode(d: dict, sigma_human: float, sigma_rt: float, sigma_rr: float, sigma_object: float, sigma_od: float,
+                   sigma_object_rot: float = 0.0) -> dict:
+    """Smoothed copy of one episode's arrays (human pose with separate root sigmas, object translation and rotation)."""
+    d = dict(d)
+    pose = d["pose"]
+    unwrapped = np.unwrap(pose.astype(np.float64), axis=0)  # only jumps > pi change; body steps are < 0.2
+    smoothed = smooth(unwrapped, sigma_human)
+    smoothed[:, 0:3] = smooth(unwrapped[:, 0:3], sigma_rt)
+    smoothed[:, 3:6] = smooth(unwrapped[:, 3:6], sigma_rr)
+    d["pose"] = smoothed.astype(pose.dtype)
+    d["object_translation"] = smooth_depth_side(d["object_translation"], sigma_od, sigma_object)
+    d["object_rotation"] = smooth_rotations(d["object_rotation"], sigma_object_rot)
+    return d
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
@@ -73,15 +88,8 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     for f in sorted(args.src.glob("episode_*.npz")):
         d = dict(np.load(f, allow_pickle=True))
-        pose = d["pose"]
-        unwrapped = np.unwrap(pose.astype(np.float64), axis=0)  # only jumps > pi change; body steps are < 0.2
-        smoothed = smooth(unwrapped, args.sigma_human)
-        smoothed[:, 0:3] = smooth(unwrapped[:, 0:3], sigma_rt)
-        smoothed[:, 3:6] = smooth(unwrapped[:, 3:6], sigma_rr)
-        d["pose"] = smoothed.astype(pose.dtype)
-        t0 = d["object_translation"]
-        d["object_translation"] = smooth_depth_side(t0, sigma_od, args.sigma_object)
-        d["object_rotation"] = smooth_rotations(d["object_rotation"], args.sigma_object_rot)
+        pose, t0 = d["pose"], d["object_translation"]
+        d = smooth_episode(d, args.sigma_human, sigma_rt, sigma_rr, args.sigma_object, sigma_od, args.sigma_object_rot)
         np.savez(args.out / f.name, **d)
         for extra in f.parent.glob(f.stem + "_*"):
             shutil.copy2(extra, args.out / extra.name)
