@@ -9,6 +9,12 @@ per frame: the depth factor lam (object translation x lam, which keeps the objec
 with no contact within --max-change are skipped. Then either one factor per episode (median, --sigma 0) or the per-frame
 factor smoothed in time.
 
+14-episode validation (on v11 + floor), CD-O 13.95 ->
+    per episode, touch 1 cm 13.61 | 2 cm 13.18 (default; only episode 8 moves: 15.1 -> 4.3, none worse) | 3 cm 13.29
+    per episode, median over the frames that need a change only: 15.28 (worse)
+    per frame, smoothed sigma 5 / 15 / 40: 15.04 / 14.89 / 14.73 (worse: the error is an offset, not a drift)
+Kaggle CD-O (v22): 21.617 -> 21.016 (touch 1 cm) -> 20.970 (touch 2 cm); episodes 18 and 19 move.
+
     python scripts/track1/object_contact_depth.py --pred <dir> --out <dir> --kit /k --mhr-model ... [--sigma 0]
 """
 
@@ -50,8 +56,10 @@ def main() -> None:
     ap.add_argument("--kit", type=Path, required=True)
     ap.add_argument("--mhr-model", type=Path, required=True)
     ap.add_argument("--sigma", type=float, default=0.0, help="frames; 0 = one factor per episode (median)")
-    ap.add_argument("--touch", type=float, default=0.01, help="metres; surface within this of a hand vertex is contact")
+    ap.add_argument("--touch", type=float, default=0.02, help="metres; surface within this of a hand vertex is contact")
     ap.add_argument("--max-change", type=float, default=0.15, help="largest |lam - 1| searched")
+    ap.add_argument("--moving-only", action="store_true",
+                    help="per-episode factor: median over the frames that need a change (not those already touching)")
     ap.add_argument("--strength", type=float, default=1.0, help="apply this fraction of the correction")
     ap.add_argument("--budget", type=int, nargs=2, default=(4096, 4096))
     args = ap.parse_args()
@@ -82,7 +90,8 @@ def main() -> None:
         if valid.sum() < max(10, 0.2 * T):
             corr = np.ones(T)
         elif args.sigma <= 0:
-            corr = np.full(T, np.median(lam[valid]))
+            moving = lam[valid & (lam != 1)]
+            corr = np.full(T, np.median(moving) if args.moving_only and moving.size else np.median(lam[valid]))
         else:
             filled = np.interp(np.arange(T), np.flatnonzero(valid), lam[valid])
             corr = gaussian_filter1d(filled, args.sigma, mode="nearest")

@@ -30,14 +30,14 @@ def mean_distance_cm(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.linalg.norm(a[:n] - b[:n], axis=1).mean() * 100)
 
 
-def episode_combine(runs: list[dict], dedupe_cm: float) -> tuple[dict, int]:
+def episode_combine(runs: list[dict], dedupe_cm: float, reduce_name: str = "auto") -> tuple[dict, int]:
     """Per-frame median (mean for two) of pose and object translation over the runs that are not duplicates."""
     distinct: list[dict] = []
     for r in runs:
         if all(mean_distance_cm(r["object_translation"], k["object_translation"]) >= dedupe_cm for k in distinct):
             distinct.append(r)
     out = dict(distinct[0])
-    reduce = np.median if len(distinct) >= 3 else np.mean
+    reduce = np.median if reduce_name == "median" or (reduce_name == "auto" and len(distinct) >= 3) else np.mean
     for key in ("pose", "object_translation"):
         out[key] = reduce([r[key] for r in distinct], axis=0).astype(distinct[0][key].dtype)
     return out, len(distinct)
@@ -48,6 +48,9 @@ def main() -> None:
     ap.add_argument("--runs", type=Path, nargs="+", required=True, help="raw submission_episodes folders, one per run")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--dedupe-cm", type=float, default=0.05)
+    ap.add_argument("--reduce", choices=["auto", "mean", "median"], default="auto",
+                    help="auto: median for 3+ distinct runs, else mean (3-run validation: mean CD-O 13.91 / ACC-O 0.0550, "
+                         "median 13.97 / 0.0570)")
     for k, v in RECIPE.items():
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=v)
     args = ap.parse_args()
@@ -56,7 +59,7 @@ def main() -> None:
     for f in sorted(args.runs[0].glob("episode_*.npz")):
         have = [d for d in args.runs if (d / f.name).exists()]
         runs = [smooth_episode(dict(np.load(d / f.name, allow_pickle=True)), **recipe) for d in have]
-        out, n = episode_combine(runs, args.dedupe_cm)
+        out, n = episode_combine(runs, args.dedupe_cm, args.reduce)
         np.savez(args.out / f.name, **out)
         for extra in f.parent.glob(f.stem + "_*"):
             shutil.copy2(extra, args.out / extra.name)
