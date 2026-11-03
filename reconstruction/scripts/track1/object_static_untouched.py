@@ -62,6 +62,8 @@ def main() -> None:
     ap.add_argument("--ramp", type=int, default=8, help="frames blended at each end of a stretch")
     ap.add_argument("--hands-only", action="store_true")
     ap.add_argument("--translation-only", action="store_true", help="keep the tracked rotation")
+    ap.add_argument("--ends-only", action="store_true",
+                    help="only the stretches before the first and after the last contact (the object waits on its support)")
     args = ap.parse_args()
 
     ms, budget_mesh = kit_modules(args.kit)
@@ -86,6 +88,8 @@ def main() -> None:
         gap = np.array([torch.cdist(B[i], s * loc @ Rt[i].T + tt[i]).amin().item() for i in range(T)])
         R2, t2 = R.copy(), t.copy()
         segs = stretches(gap > args.gap, args.min_len)
+        if args.ends_only:
+            segs = [(a, b) for a, b in segs if a == 0 or b == T]
         for a, b in segs:
             tm, Rm = np.median(t[a:b], 0), chordal_mean(R[a:b])
             for i in range(a, b):
