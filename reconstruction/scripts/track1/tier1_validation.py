@@ -236,7 +236,8 @@ def cmd_gt(a) -> None:
         if not fit.exists():
             subprocess.run([sys.executable, str(a.kit / "tools/track1/mesh_to_mhr_params.py"), "--model", str(a.mhr_model),
                             "--input", str(tmp / f"episode_{ep:06d}_verts.npy"), "--output", str(fit)]
-                           + (["--model-batch", str(a.model_batch)] if a.model_batch else []), check=True)
+                           + (["--model-batch", str(a.model_batch)] if a.model_batch else [])
+                           + ["--precision", a.precision], check=True)
         p = np.load(fit)
         vis = d["object_visible"].astype(bool)
         q = d["object_pose"][:, 3:7]
@@ -533,6 +534,8 @@ def main() -> None:
             p.add_argument("--soma-assets", type=Path, required=True, help="robotic_grounding .../assets/body_models/soma")
             p.add_argument("--model-batch", type=int, default=None,
                            help="mesh_to_mhr_params.py --model-batch: smaller uses less GPU memory (e.g. next to pipeline runs)")
+            p.add_argument("--precision", default="float64", choices=["float64", "float32"],
+                           help="mesh_to_mhr_params.py --precision: float32 is many times faster on consumer GPUs")
         if name in ("score", "decompose"):
             p.add_argument("--pred", type=Path, required=True, help="folder of Track 1 episode NPZs + _object meshes")
             p.add_argument("--out", type=Path, default=None, help="write the scores as JSON")
