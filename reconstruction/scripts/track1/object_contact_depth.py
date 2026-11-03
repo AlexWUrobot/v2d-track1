@@ -86,6 +86,9 @@ def main() -> None:
     ap.add_argument("--held-max-both", type=float, default=1.0,
                     help="held rule only when both hands are within 5 cm of the object in at most this fraction of the "
                          "contact frames (a two-handed grip holds an object by its edges, not around its centre)")
+    ap.add_argument("--contact-body", choices=["hands", "all", "fallback"], default="hands",
+                    help="vertices the contact rule may touch: the hands, the whole body (a foot pushes a desk, a box rests "
+                         "on the torso), or the hands first and the whole body when the hands give too few contact frames")
     ap.add_argument("--budget", type=int, nargs=2, default=(4096, 4096))
     args = ap.parse_args()
 
@@ -107,6 +110,7 @@ def main() -> None:
         T = len(d["pose"])
         verts, _ = body(np.concatenate([d["pose"], np.broadcast_to(d["scales"], (T, 68))], 1), d["shape"])
         Hs = torch.as_tensor(verts[:, hands], dtype=torch.float32, device=dev)
+        Bs = torch.as_tensor(verts[:, np.union1d(np.arange(0, verts.shape[1], 8), hands)], dtype=torch.float32, device=dev)
         R = torch.as_tensor(np.asarray(d["object_rotation"], float), dtype=torch.float32, device=dev)
         t = np.asarray(d["object_translation"], float)
         tt = torch.as_tensor(t, dtype=torch.float32, device=dev)
@@ -122,7 +126,10 @@ def main() -> None:
             lam = np.array([held_factor(Hs[i], s * local @ R[i].T + tt[i], args.held_target) for i in range(T)])
             lam = np.clip(lam, 1 - args.max_change, 1 + args.max_change)
         if np.isfinite(lam).sum() < max(10, 0.2 * T):   # not held (often enough): the contact rule
-            lam = np.array([contact_factor(Hs[i], s * local @ R[i].T + tt[i], tt[i], lams, args.touch) for i in range(T)])
+            C = Bs if args.contact_body == "all" else Hs
+            lam = np.array([contact_factor(C[i], s * local @ R[i].T + tt[i], tt[i], lams, args.touch) for i in range(T)])
+            if args.contact_body == "fallback" and np.isfinite(lam).sum() < max(10, 0.2 * T):
+                lam = np.array([contact_factor(Bs[i], s * local @ R[i].T + tt[i], tt[i], lams, args.touch) for i in range(T)])
         valid = np.isfinite(lam)
         if valid.sum() < max(10, 0.2 * T):
             corr = np.ones(T)
