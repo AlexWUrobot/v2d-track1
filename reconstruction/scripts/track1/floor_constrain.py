@@ -11,11 +11,15 @@ contact noise (CD-H better on 8 episodes, worse on 6, half the gain from episode
     + floor, sigma 5          CD-H 7.67  CD-O 13.99  ACC-H 0.1369  ACC-O 0.0555  PEN 0.0142
     + floor, sigma 30         CD-H 7.46  CD-O 13.95  ACC-H 0.1365  ACC-O 0.0555  PEN 0.0146   (7.31 -> 7.09 w/o ep 12)
     + floor, sigma 30, object moved with the body (--move-object): ACC-O worse (0.0606 at sigma 5)
+    --planted 0.003 / 0.006 / 0.012 (only frames with a still foot): CD-H 7.48 / 7.49 / 7.44 (no gain)
+    --planes with the TRUE floor plane (oracle): CD-H 8.93 (sigma 30), worse: our lowest foot point is not where the
+    truth's is relative to the body, so even a perfect plane doesn't give the depth. The floor step is saturated.
 
     python scripts/track1/floor_constrain.py --src data/track1/submission_episodes_v22_cdh \
         --out data/track1/submission_episodes_v23_cdh --kit /k --mhr-model data/weights/mhr_official/mhr_model.pt
 """
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -53,7 +57,12 @@ def main() -> None:
     ap.add_argument("--sigma", type=float, default=30.0, help="frames, smoothing of the per-frame depth correction")
     ap.add_argument("--foot-quantile", type=float, default=0.02, help="lowest fraction of vertices taken as the foot point")
     ap.add_argument("--move-object", action="store_true", help="shift the object by the same offset")
+    ap.add_argument("--planted", type=float, default=0.0,
+                    help="m/frame; > 0: correct only from frames whose foot point moves less than this (a planted foot "
+                         "is on the floor; a lifted or sliding one is not) and interpolate between them")
+    ap.add_argument("--planes", type=Path, default=None, help="JSON {episode: [nx, ny, nz, d]}: use these planes (oracle tests)")
     args = ap.parse_args()
+    planes = json.loads(args.planes.read_text()) if args.planes else {}
     sys.path.insert(0, str(args.kit / "tools/track1"))
     from mesh_to_mhr_params import MHR
 
@@ -74,8 +83,17 @@ def main() -> None:
         idx = np.argsort(-(verts @ down), axis=1)[:, :k]
         foot = np.take_along_axis(verts, idx[..., None], axis=1).mean(1)  # [T, 3] lowest foot point
         n, dd, inlier = fit_plane(foot)
+        if str(int(f.stem[8:])) in planes:
+            *n, dd = planes[str(int(f.stem[8:]))]
+            n = np.asarray(n)
         lam = -dd / (foot @ n)  # scale along the ray to hit the plane
         lam = np.where(np.isfinite(lam) & (lam > 0.5) & (lam < 2.0), lam, 1.0)
+        planted = np.ones(T, bool)
+        if args.planted > 0:
+            speed = np.linalg.norm(np.gradient(foot, axis=0), axis=1)
+            planted = speed < args.planted
+            if planted.sum() >= max(10, 0.1 * T):
+                lam = np.interp(np.arange(T), np.flatnonzero(planted), lam[planted])
         shift = gaussian_filter1d((lam - 1.0)[:, None] * foot, args.sigma, axis=0, mode="nearest")  # [T, 3] m
         # root translation: the parameter change that moves the body by one metre along each axis
         J = []
@@ -89,7 +107,7 @@ def main() -> None:
         if args.move_object:
             d["object_translation"] = (d["object_translation"] + shift).astype(d["object_translation"].dtype)
         np.savez(args.out / f.name, **d)
-        print(f"{f.stem}: floor inliers {inlier:.0%}, shift mean {100 * np.linalg.norm(shift, axis=1).mean():.1f} cm", flush=True)
+        print(f"{f.stem}: floor inliers {inlier:.0%}, planted {planted.mean():.0%}, shift mean {100 * np.linalg.norm(shift, axis=1).mean():.1f} cm", flush=True)
 
 
 if __name__ == "__main__":
