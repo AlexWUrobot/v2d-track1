@@ -42,7 +42,7 @@ runs, per-frame median (mean for two) of the body pose and object translation.
 
 | Board | Body | Smoothing (frames) | Combine | Then |
 |---|---|---|---|---|
-| CD-O | refined | human 8, object 8 | mean / median | `experiments/contact_snap.py --mode episode`, then `object_contact_depth.py --held-size 0.5 --held-max-both 0.3`, then `object_floor_rest.py` (Kaggle 20.19 -> 19.71) |
+| CD-O | refined | human 8, object 8 | mean / median | `experiments/contact_snap.py --mode episode`, then `object_contact_depth.py --held-size 0.5 --held-max-both 0.3`, then `object_floor_rest.py --offset -0.02 --min-frac 0.5` (Kaggle 20.19 -> 18.77), then `object_silhouette_rot.py --min-gain 0` (18.77 -> 18.57) |
 | CD-H | input (`cari4d_to_v2d_track1.py --human input`) | human 4 (root t 6, root r 4), object 8 side / 20 depth | single run | `floor_constrain.py --sigma 60` |
 | ACC-H | refined | as CD-H | mean | per-block body smoothing (`data/t1val/acc_sweep5.py`: pose[6:16] 8, [16:26] 5, [116:126] 8, [126:136] 12, root t 8) |
 | ACC-O | refined | as CD-H | mean | as CD-O |
@@ -54,7 +54,13 @@ What the post-processing steps do (each script's docstring has its validation nu
   hands are placed well; slide the object along its ray (it keeps its image) to where it touches the hand, one factor
   per episode. A small object held in one hand gets its centre at the hand's depth instead.
 - `object_floor_rest.py`: an object resting on the floor should touch the floor plane the walking person's feet
-  define; slide it along its ray (one factor per episode) so its lowest point lies on that plane.
+  define; slide it along its ray (one factor per episode) so its lowest point lies on that plane. Offset and
+  min-frac were tuned on the Kaggle board (validation preferred offset 0 / min-frac 0.4), so treat them as fitted.
+- `object_silhouette_rot.py`: re-fit the object's rotation per frame and one size per episode so its projection
+  overlaps the SAM2 object mask (depth untouched). Needs the run's masks and MoGe intrinsics. CD-O only: it moves the
+  object frame to frame, which costs ACC-O.
+- `experiments/pan_mesh_fix.py`: the test black pan's SAM 3D mesh had a too-long handle and a solid wedge body; this
+  shortens / flattens it (test eps 12-14).
 - `floor_constrain.py`: keep the lowest foot point on one fitted floor plane, smoothed in time (body depth drift).
 - `object_hand_clearance.py`: push the object just clear of any hand vertex inside it.
 
