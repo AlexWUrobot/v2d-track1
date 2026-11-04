@@ -10,15 +10,17 @@ output_aligned.glb replaces the export's mesh, so run_track1_batch.py reruns onl
 import argparse, json, os, shutil
 from pathlib import Path
 import trimesh
+from pan_mesh_fix import pan_mesh_fix
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--src", type=Path, required=True)
 ap.add_argument("--dst", type=Path, required=True)
-ap.add_argument("--scales", type=Path, required=True)
+ap.add_argument("--scales", type=Path, help="camera_scale.json; omit to keep the mesh size")
+ap.add_argument("--pan-fix", action="store_true", help="also shorten the handle / flatten the body (pan_mesh_fix.py)")
 ap.add_argument("--power", type=float, default=1.0)
 ap.add_argument("--episodes", type=int, nargs="+", required=True)
 args = ap.parse_args()
-scales = json.load(open(args.scales))["episodes"]
+scales = json.load(open(args.scales))["episodes"] if args.scales else {}
 args.dst.mkdir(parents=True, exist_ok=True)
 for name in ("detections.json",):
     shutil.copyfile(args.src / name, args.dst / name)
@@ -26,7 +28,7 @@ if not (args.dst / "objects").exists():
     shutil.copytree(args.src / "objects", args.dst / "objects", copy_function=os.link)
 CONTAINER = Path("/data/video_path/cari4d")           # how run_inference mounts the episode folder
 for ep in args.episodes:
-    e = scales[str(ep)]
+    e = scales.get(str(ep), {"ratio": None, "frames": 0})
     s = e["ratio"] ** args.power if e["ratio"] is not None and e["frames"] >= 10 else 1.0
     src, dst, seq = args.src / f"ep{ep:03d}", args.dst / f"ep{ep:03d}", f"episode_{ep:06d}"
     if dst.exists():
@@ -39,6 +41,8 @@ for ep in args.episodes:
     mesh_path = W / "export" / seq / "object_mesh" / "output_aligned.glb"
     scene = trimesh.load(mesh_path, force="scene", process=False)
     scene.apply_scale(s)                               # the aligned mesh is centred on its oriented-bounds origin
+    if args.pan_fix:
+        pan_mesh_fix(scene)
     mesh_path.unlink()                                  # break the hard link before writing
     mesh_path.write_bytes(scene.export(file_type="glb"))
     marker_path = W / ".stages" / "02_export.json"
