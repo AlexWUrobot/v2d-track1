@@ -31,6 +31,8 @@ ap.add_argument("--starts-deg", type=float, default=30.0)
 ap.add_argument("--scale", type=int, default=1, help="also fit one size factor per episode")
 ap.add_argument("--max-scale", type=float, default=1.3)
 ap.add_argument("--w-scale", type=float, default=1.0, help="per log-scale^2")
+ap.add_argument("--min-iou", type=float, default=0.0, help="leave an episode unchanged if its mean IoU is below this "
+                "(a track that far off is wrong in 3D, not just in rotation)")
 ap.add_argument("--min-gain", type=float, default=0.02, help="IoU gain a frame needs to keep its new rotation")
 a = ap.parse_args()
 dev = "cuda"
@@ -150,6 +152,9 @@ for f in sorted(a.pred.glob("episode_*.npz")):
                                         for j, i in enumerate(fr)])
     eye = np.broadcast_to(np.eye(3), (N, 3, 3))
     before = ious(1.0, eye, t[fr])
+    if before.mean() < a.min_iou:
+        np.savez(a.out / f.name, **d); rep[ep] = {"mask_frames": int(N), "iou_before": round(float(before.mean()), 3), "skipped": True}
+        print(f"episode {ep}: iou {before.mean():.3f} < --min-iou, unchanged", flush=True); continue
     # the size is one number per episode: keep it only if it raises the mean IoU with the old rotations
     t_k = k * (t[fr] - mm) + mm
     base = ious(k, eye, t_k)
