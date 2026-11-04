@@ -42,7 +42,7 @@ runs, per-frame median (mean for two) of the body pose and object translation.
 
 | Board | Body | Smoothing (frames) | Combine | Then |
 |---|---|---|---|---|
-| CD-O | refined | human 8, object 8 | mean / median | `experiments/contact_snap.py --mode episode`, then `object_contact_depth.py --held-size 0.5 --held-max-both 0.3` |
+| CD-O | refined | human 8, object 8 | mean / median | `experiments/contact_snap.py --mode episode`, then `object_contact_depth.py --held-size 0.5 --held-max-both 0.3`, then `object_floor_rest.py` (Kaggle 20.19 -> 19.71) |
 | CD-H | input (`cari4d_to_v2d_track1.py --human input`) | human 4 (root t 6, root r 4), object 8 side / 20 depth | single run | `floor_constrain.py --sigma 60` |
 | ACC-H | refined | as CD-H | mean | per-block body smoothing (`data/t1val/acc_sweep5.py`: pose[6:16] 8, [16:26] 5, [116:126] 8, [126:136] 12, root t 8) |
 | ACC-O | refined | as CD-H | mean | as CD-O |
@@ -53,6 +53,8 @@ What the post-processing steps do (each script's docstring has its validation nu
 - `contact_snap.py` / `object_contact_depth.py`: the object's error is mostly depth along the camera ray, while the
   hands are placed well; slide the object along its ray (it keeps its image) to where it touches the hand, one factor
   per episode. A small object held in one hand gets its centre at the hand's depth instead.
+- `object_floor_rest.py`: an object resting on the floor should touch the floor plane the walking person's feet
+  define; slide it along its ray (one factor per episode) so its lowest point lies on that plane.
 - `floor_constrain.py`: keep the lowest foot point on one fitted floor plane, smoothed in time (body depth drift).
 - `object_hand_clearance.py`: push the object just clear of any hand vertex inside it.
 
