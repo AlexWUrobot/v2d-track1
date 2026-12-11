@@ -263,3 +263,61 @@ See [robotic_grounding/README.md#visualizer](robotic_grounding/README.md#visuali
 ## Contributing
 
 See the contributing guide in [reconstruction/README.md](reconstruction/README.md#contributing) for adding new reconstruction modules. Each new module must expose a Docker image, a `run_download_weights` entry point (if weights are required), a `run_shell` entry point, and a typed API surface consistent with `v2d_common`.
+
+---
+
+## Open4D V2D Challenge 2026：與第一名的比較（中文版）
+
+英文版見上方〈Team Open4D — V2D Challenge 2026: our entries vs. the winners〉。得獎名單於 CoRL 2026 tutorial（Austin，2026/11/12）公布於 [V2D Challenge 官方頁](https://nvidia-isaac.github.io/video_to_data/v2d_challenge/)；第一名的做法僅根據官方頁的一段摘要整理，其完整報告與程式碼撰寫時尚未取得。
+
+### Track 1：重建
+
+第一名：**Rice RobotPI Lab**〈From Human Videos to Metric 4D Human-Object Reconstruction〉。第二名：vrobotit（北郵）。Industry Innovation Award：Nickzz（Trekion）。
+
+| | Rice（第一名） | Open4D（我們） |
+|---|---|---|
+| 基礎 | CARI4D | CARI4D |
+| **人體** | **用 FORM-HOI 多視角資料訓練時序網路，以 256 幀窗口修正 SAM 3D Body** | 未修改，只做 Gaussian 平滑（σ=8） |
+| 物體深度 | 預測手部接觸，沿相機射線修正深度 | 規則式沿射線移到手 2 cm 內，或落到地面 |
+| 物體 mesh | SAM 3D Objects 不固定 seed 多次抽樣，不靠真值挑選並平均 | 單次 SAM 3D mesh，依 MoGe 深度縮放後重新追蹤 |
+| Ensemble | 對 mesh 樣本 | 對 FoundationPose 追蹤結果（不同 GPU 的 tie-breaking 視為獨立抽樣） |
+| 訓練 | 有（學習式時序人體模型） | 無，只用事後幾何規則 |
+
+我們的 Kaggle 分數（最終檔案）：CD-H 15.42、CD-O 18.77、ACC-H 0.139、ACC-O 0.072、PEN 0.0039。
+
+### Track 2：Robotic Grounding（Unitree G1 + Dex3）
+
+第一名：**Rice RobotPI Lab**〈From Human Videos to Humanoid Whole-Body Dexterity〉。第二名兼 Industry Innovation Award：MBZUAI-RCL Group。
+
+| | Rice（第一名） | Open4D（我們） |
+|---|---|---|
+| 控制架構 | **凍結的 SONIC 全身控制器，FlashSAC 只學 residual** | 每個 episode 從頭訓練 FlashCHORD 策略 |
+| 課程 | 獎勵物體姿態，物體輔助分 9 階段逐步撤除 | 標準 curriculum |
+| 有噪聲的 reference（tier 2/3） | **LLM 找出靜止區間，以此設定噪聲模型，再做 MAP 軌跡平滑** | 直接 retarget，看不見的物體幀用插值補 |
+| 結果 | 自稱 Tier 1 全部 30 個任務成功 | — |
+
+### Track 3：Egocentric
+
+第一名：**richchentw**（Yu-Chuan Chen）〈Egocentric Video to Simulator-Ready Object Data〉。第二名兼 Industry Innovation Award：DDD。
+
+| | richchentw（第一名） | Open4D（我們） |
+|---|---|---|
+| Metric 深度 | FoundationStereo，重力對齊的 metric 世界 | ego stereo 深度融合到 camera A，GeoCalib 重力對齊 |
+| **物體 mesh** | **用 nvdiffrast 擬合參數化 mesh（可微分渲染）** | SAM 3D 單一參考視角生成 |
+| 物體追蹤 | silhouette 加深度追蹤器，再用 FoundationPose 精修 | FoundationPose、20 粒子重新追蹤、對稱翻轉過濾 |
+| 策略 | 每個 episode 一個 FlashCHORD SAC 策略 | 每個 episode 一個 FlashSAC 策略（相同） |
+| **提交** | **每個 episode 最多 320 次 rollout 取最佳** | 25 個 checkpoint 各一次確定性 rollout，依對自身重建的 AUC 挑選 |
+| 運算 | 一台 RTX 5090 筆電 | RTX 5080 筆電 / RTX 5070 Ti / L40S |
+
+我們的分數（最終檔案）：AUC 0.268、SP-SR 0.20、MP-SR 0.00、MPPE 17.96 cm、RPE 25.72 cm、CD-O 0.569。
+
+### 結論
+
+| 差距 | 第一名 | Open4D | 啟示 |
+|---|---|---|---|
+| 在最弱環節用學習或擬合 | 學習式時序人體模型（T1）、預訓練全身控制器（T2）、可微分 mesh 擬合（T3） | 事後規則與 ensemble，無訓練 | 誤差分析找對了瓶頸（物體深度、mesh 尺寸、細長物體 assist），但規則式修正的上限低於學習或擬合 |
+| 人體（T1） | 時序修正 SAM 3D Body | 只做平滑，CD-H 卡在約 15.4 | 姿態跳動與翻轉需要時序模型，不是更多平滑 |
+| 物體 mesh 精度（T1、T3） | 多次 mesh 抽樣（T1）；依深度與 silhouette 擬合參數化形狀（T3） | 單視角 SAM 3D（T3 dust pan 厚 2.3 cm，實際 4.5 cm；不用掃描 mesh 後 AUC 0.42 → 0.27） | 從整段影片求 mesh 尺寸與形狀是我們寫下的下一步，第一名做到了 |
+| 噪聲 reference 與 anchor（T2、T3） | LLM 挑靜止區間、anchor frame、握持區間 | 固定規則與手選參考幀 | 自動挑區間與 anchor 是成本低、但我們缺少的環節 |
+| Rollout 挑選（T3） | 最多 320 次取最佳 | 25 次（每個 checkpoint 一次） | 每個 episode 多跑隨機 rollout 是容易的增益 |
+| 相同的想法 | 沿相機射線的手部接觸深度（T1）、每 episode 一個 FlashSAC 策略（T3） | 相同 | 核心想法與第一名一致，差距在周邊元件 |
