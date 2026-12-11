@@ -8,6 +8,74 @@
 
 ---
 
+## Team Open4D — V2D Challenge 2026: our entries vs. the winners
+
+Technical reports:
+- Track 1 (Reconstruction): [reports/Open4D_Track1_Technical_Report.pdf](reports/Open4D_Track1_Technical_Report.pdf)
+- Track 3 (Egocentric): [reports/Open4D_Track3_Technical_Report.pdf](reports/Open4D_Track3_Technical_Report.pdf)
+
+The winners were announced at the CoRL 2026 tutorial (Austin, Nov 12, 2026) on the
+[V2D Challenge page](https://nvidia-isaac.github.io/video_to_data/v2d_challenge/). The winners' methods below
+are taken from the one-paragraph summaries on that page; their full reports and code were not yet available
+when we wrote this.
+
+### Track 1 — Reconstruction (third-person video → MHR body + object pose)
+
+1st place: **Rice RobotPI Lab**, *From Human Videos to Metric 4D Human-Object Reconstruction*.
+2nd place: vrobotit (BUPT). Industry Innovation Award: Nickzz (Trekion).
+
+| | Rice RobotPI Lab (1st) | Open4D (ours) |
+|---|---|---|
+| Base pipeline | CARI4D | CARI4D |
+| Human body | **Temporal network trained on FORM-HOI multi-view captures corrects SAM 3D Body over 256-frame windows** | Unchanged; Gaussian smoothing only (σ = 8 frames) |
+| Object depth | Predicted hand contacts fix depth along the camera ray | Rule-based slide along the camera ray to hand contact (within 2 cm) or floor rest |
+| Object mesh | Unseeded SAM 3D Objects samples, ensembled, selected and averaged without ground truth | One SAM 3D mesh, rescaled from MoGe depth, then re-tracked |
+| Ensembling | Over mesh samples | Over FoundationPose tracking runs (GPU-dependent tie-breaking as independent draws) |
+| Training | Yes (learned temporal body model) | None; post-hoc geometric rules only |
+
+Our Kaggle scores (final file): CD-H 15.42, CD-O 18.77, ACC-H 0.139, ACC-O 0.072, PEN 0.0039.
+
+### Track 2 — Robotic Grounding (Unitree G1 + Dex3, tiers 1–3)
+
+1st place: **Rice RobotPI Lab**, *From Human Videos to Humanoid Whole-Body Dexterity*.
+2nd place and Industry Innovation Award: MBZUAI-RCL Group.
+
+| | Rice RobotPI Lab (1st) | Open4D (ours) |
+|---|---|---|
+| Controller | **FlashSAC residual policy on a frozen SONIC whole-body controller** | FlashCHORD policy trained from scratch per episode |
+| Curriculum | Object-pose reward; object assistance faded over a nine-stage curriculum | Canonical curriculum |
+| Noisy references (tiers 2/3) | **LLM readers find stationary intervals, which set the noise model of a MAP trajectory smoother** | Direct retargeting; invisible object frames interpolated |
+| Reported result | Success on all 30 Tier 1 tasks | — |
+
+### Track 3 — Egocentric (head-mounted video → Sharpa hands in simulation)
+
+1st place: **richchentw** (Yu-Chuan Chen), *Egocentric Video to Simulator-Ready Object Data*.
+2nd place and Industry Innovation Award: DDD.
+
+| | richchentw (1st) | Open4D (ours) |
+|---|---|---|
+| Metric depth | FoundationStereo; gravity-aligned metric world | Ego stereo depth fused into camera A; GeoCalib gravity alignment |
+| Object mesh | **Parametric meshes fitted with nvdiffrast (differentiable rendering)** | SAM 3D from a single reference view |
+| Object tracking | Silhouette-and-depth tracker, refined by FoundationPose | FoundationPose + 20-particle re-tracker + symmetry-aware flip filter |
+| Policy | One FlashCHORD SAC policy per episode | One FlashSAC policy per episode (same) |
+| Submission | **Best of up to 320 rollouts per episode** | One deterministic rollout per checkpoint (25 checkpoints), picked by AUC against our reconstruction |
+| Compute | One RTX 5090 laptop | RTX 5080 Laptop / RTX 5070 Ti / L40S |
+
+Our scores (final file): AUC 0.268, SP-SR 0.20, MP-SR 0.00, MPPE 17.96 cm, RPE 25.72 cm, CD-O 0.569.
+
+### Conclusions
+
+| Gap | Winners | Open4D | Takeaway |
+|---|---|---|---|
+| Learning where the pipeline is weakest | Learned temporal body model (T1), pretrained whole-body controller (T2), differentiable mesh fitting (T3) | Post-hoc rules and ensembling, no training | Our error analysis found the right bottlenecks (object depth, mesh size, thin-object assist), but rule-based fixes hit a lower ceiling than learned or fitted components |
+| Human body (T1) | Temporal correction of SAM 3D Body | Smoothing only; CD-H stuck at ~15.4 | Body pose glitches and flips need a temporal model, not more smoothing |
+| Object mesh fidelity (T1, T3) | Many mesh samples (T1); parametric fit to depth and silhouette (T3) | Single-view SAM 3D (T3 dust pan 2.3 cm thick vs. 4.5 cm real; AUC 0.42 → 0.27 after dropping the scans) | Mesh size and shape from the whole video was our stated next step; the winners did it |
+| Noisy references and anchors (T2, T3) | LLM-selected stationary intervals, anchor frames, hold spans | Fixed rules and a hand-chosen reference frame | Automatic interval and anchor selection is a cheap missing stage |
+| Rollout selection (T3) | Best of up to 320 rollouts | 25 rollouts, one per checkpoint | More stochastic rollouts per episode is an easy gain |
+| Shared ideas | Hand-contact depth along the camera ray (T1), per-episode FlashSAC policies (T3) | Same | Our core ideas matched the winners; the gap is in the components around them |
+
+---
+
 ## Contents
 
 - [Overview](#overview)
