@@ -12,6 +12,7 @@
 
 Technical reports:
 - Track 1 (Reconstruction): [reports/Open4D_Track1_Technical_Report.pdf](reports/Open4D_Track1_Technical_Report.pdf)
+- Track 2 (Robotic Grounding): [reports/Open4D_Track2_Technical_Report.pdf](reports/Open4D_Track2_Technical_Report.pdf)
 - Track 3 (Egocentric): [reports/Open4D_Track3_Technical_Report.pdf](reports/Open4D_Track3_Technical_Report.pdf)
 
 The winners were announced at the CoRL 2026 tutorial (Austin, Nov 12, 2026) on the
