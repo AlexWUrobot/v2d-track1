@@ -1,0 +1,71 @@
+{
+  "checkpoint": "/home/sean/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/train_grasp/ep09/policy_96000000.safetensors",
+  "checkpoint_sha256": "2b4e49437305c37136de3bd13b88da9145196f315730d15a036cc10da3ce8433",
+  "environment_steps": 96000000,
+  "metrics": {
+    "add_auc": 0.20043103448275862,
+    "add_auc_per_body": [
+      0.20043103448275862
+    ],
+    "add_std_m": 0.5403955358097315,
+    "add_std_per_body_m": [
+      0.5403955358097315
+    ],
+    "chord_sr": 0.0,
+    "gated_causes": [
+      "wrist",
+      "object"
+    ],
+    "maniptrans_sr": 0.0,
+    "mean_add_m": 0.6744932672726693,
+    "mean_per_point_error_cm": 65.40439139756153,
+    "mppe_cm": 65.40439139756154,
+    "object_body_names": [
+      "object"
+    ],
+    "object_orientation_error_deg": 109.02083323489185,
+    "object_orientation_error_per_body_rad": [
+      1.9027724932165233
+    ],
+    "object_orientation_error_rad": 1.9027724932165233,
+    "object_orientation_error_std_deg": 0.0,
+    "object_orientation_error_std_rad": 0.0,
+    "object_position_error_m": 0.6501872974060358,
+    "object_position_error_per_body_m": [
+      0.6501872974060358
+    ],
+    "object_position_error_std_m": 0.0,
+    "position_mean_centered": false,
+    "relative_position_error_cm": 0.0,
+    "spider_position_error_centered_m": 0.6190927526898513,
+    "spider_sr_uncentered": 0.0,
+    "step_count": 870,
+    "termination_cause_fraction": {
+      "object": 1.0,
+      "wrist": 1.0
+    },
+    "world_count": 1
+  },
+  "motion_end_frame": -1,
+  "motion_start_frame": 0,
+  "non_finite_worlds": [],
+  "object_orientation_threshold_rad": 1.5,
+  "object_position_threshold_m": 0.1,
+  "parquet": "/home/sean/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/motion/whole_body/soma/sequence_id=2026-06-04_16-45-04_big_red_bowl_under_skinny_wood_chair_03/robot_name=g1/data.parquet",
+  "reference_tracking": {
+    "failure_cause_fraction": {
+      "object": 1.0,
+      "palm": 1.0,
+      "pelvis": 1.0
+    },
+    "reference_end_fraction": 1.0,
+    "success_rate": 0.0
+  },
+  "reset_mode": "explicit",
+  "settling_steps": 0,
+  "sim_control_fps": 50.0,
+  "sim_physics_fps": 200.0,
+  "start_frame": 0,
+  "step_count": 870,
+  "world_count": 1
+}

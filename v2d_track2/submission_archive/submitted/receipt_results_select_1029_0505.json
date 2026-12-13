@@ -1,0 +1,43 @@
+{
+  "track": "track_2_tier2",
+  "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/track2_tier2_results_select_1029_0505.csv",
+  "message": "tier2 best of seeds (train train_s43 train_s44 train_grasp train_grasp_s43)",
+  "submissions": {
+    "add_auc": {
+      "slug": "v2d-challenge-track2-tier2-auc",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/track2_tier2_results_select_1029_0505.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 2: synthetically corrupted input) - AUC",
+      "ref": 57770199,
+      "public_score": "0.29070",
+      "error": ""
+    },
+    "spider_sr": {
+      "slug": "v2d-challenge-track2-tier2-sp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/track2_tier2_results_select_1029_0505.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 2: synthetically corrupted input) - SP-SR",
+      "ref": 57770202,
+      "public_score": "0.33333",
+      "error": ""
+    },
+    "maniptrans_sr": {
+      "slug": "v2d-challenge-track2-tier2-mp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/track2_tier2_results_select_1029_0505.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 2: synthetically corrupted input) - MP-SR",
+      "ref": 57770205,
+      "public_score": "0.03333",
+      "error": ""
+    },
+    "mppe_cm": {
+      "slug": "v2d-challenge-track2-tier2-mppe",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier2/track2_tier2_results_select_1029_0505.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 2: synthetically corrupted input) - MPPE (cm)",
+      "ref": 57770206,
+      "public_score": "47.37668",
+      "error": ""
+    }
+  }
+}

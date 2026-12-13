@@ -1,0 +1,43 @@
+{
+  "track": "track_2_tier1",
+  "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier1/track2_tier1_results_select_1029_0530.csv",
+  "message": "tier1 best of seeds (train train_s43 train_s44 train_s45 train_replay15m train_grasp train_grasp_s43)",
+  "submissions": {
+    "add_auc": {
+      "slug": "v2d-challenge-track2-tier1-auc",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier1/track2_tier1_results_select_1029_0530.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 1: multi-view input) - AUC",
+      "ref": 57770876,
+      "public_score": "0.34992",
+      "error": ""
+    },
+    "spider_sr": {
+      "slug": "v2d-challenge-track2-tier1-sp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier1/track2_tier1_results_select_1029_0530.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 1: multi-view input) - SP-SR",
+      "ref": 57770878,
+      "public_score": "0.36666",
+      "error": ""
+    },
+    "maniptrans_sr": {
+      "slug": "v2d-challenge-track2-tier1-mp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier1/track2_tier1_results_select_1029_0530.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 1: multi-view input) - MP-SR",
+      "ref": 57770881,
+      "public_score": "0.10000",
+      "error": ""
+    },
+    "mppe_cm": {
+      "slug": "v2d-challenge-track2-tier1-mppe",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier1/track2_tier1_results_select_1029_0530.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 1: multi-view input) - MPPE (cm)",
+      "ref": 57770883,
+      "public_score": "40.10804",
+      "error": ""
+    }
+  }
+}

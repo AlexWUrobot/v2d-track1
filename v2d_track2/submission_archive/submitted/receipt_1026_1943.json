@@ -1,0 +1,43 @@
+{
+  "track": "track_2_tier3",
+  "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier3_mix_grasp/track2_tier3_mix_grasp.csv",
+  "message": "tier3 mix incl. grasp-reward policies",
+  "submissions": {
+    "add_auc": {
+      "slug": "v2d-challenge-track2-tier3-auc",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier3_mix_grasp/track2_tier3_mix_grasp.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 3: bring your own reconstruction) - AUC",
+      "ref": 57686552,
+      "public_score": "0.05040",
+      "error": ""
+    },
+    "spider_sr": {
+      "slug": "v2d-challenge-track2-tier3-sp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier3_mix_grasp/track2_tier3_mix_grasp.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 3: bring your own reconstruction) - SP-SR",
+      "ref": 57686553,
+      "public_score": "0.03333",
+      "error": ""
+    },
+    "maniptrans_sr": {
+      "slug": "v2d-challenge-track2-tier3-mp-sr",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier3_mix_grasp/track2_tier3_mix_grasp.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 3: bring your own reconstruction) - MP-SR",
+      "ref": 57686555,
+      "public_score": "0.03333",
+      "error": ""
+    },
+    "mppe_cm": {
+      "slug": "v2d-challenge-track2-tier3-mppe",
+      "state": "COMPLETE",
+      "file": "/home/lifan/Documents/GitHub/v2d/v2d-track1/v2d_track2/work/tier3_mix_grasp/track2_tier3_mix_grasp.csv",
+      "message": "Successfully submitted to Track 2 - Robotic Grounding (Tier 3: bring your own reconstruction) - MPPE (cm)",
+      "ref": 57686559,
+      "public_score": "67.10247",
+      "error": ""
+    }
+  }
+}
